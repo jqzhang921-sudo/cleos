@@ -283,6 +283,8 @@ interface WorldDao {
     @Query("UPDATE world_reading_state SET attempts = MAX(0, attempts - 1), token = NULL, status = CASE WHEN space = 'writing' THEN '上次写作中断，次数已退回，没有保存未完成内容' ELSE '上次阅读中断，次数已退回，进度未更新' END, failureCode = 'interrupted' WHERE token IS NOT NULL")
     suspend fun recover()
     @Query("DELETE FROM world_articles WHERE id = :id AND companionId = :ta") suspend fun deleteArticle(id: Long, ta: Long)
+    @Query("DELETE FROM world_articles WHERE companionId = :ta AND space = 'study' AND id IN (:ids)")
+    suspend fun deleteStudy(ids: List<Long>, ta: Long): Int
     @Query("DELETE FROM world_articles WHERE companionId = :ta AND space = 'outside' AND id IN (:ids)")
     suspend fun deleteOutside(ids: List<Long>, ta: Long): Int
     @Query("DELETE FROM world_notes WHERE id = :id AND companionId = :ta") suspend fun deleteNote(id: Long, ta: Long)

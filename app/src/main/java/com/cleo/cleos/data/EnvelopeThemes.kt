@@ -34,7 +34,7 @@ object EnvelopeThemes {
     fun custom(items: List<EnvelopeSnapshot>) = items.filter { it.id.matches(Regex("custom-[A-Za-z0-9-]{1,90}")) && valid(it) }.distinctBy { it.id }.take(MAX_CUSTOM)
     fun valid(t: EnvelopeSnapshot) = t.id.length in 1..100 && t.name.isNotBlank() && t.name.length <= 40 && t.name.none { Character.isISOControl(it) } &&
         listOf(t.envelope,t.paper,t.ink,t.seal,t.envelopeInk).all { it in 0..0xFFFFFFFFL && it ushr 24 == 255L } &&
-        t.version in 1..2 && t.flap in FLAPS && t.decoration in DECORATIONS && t.sealMark in SEALS && t.paperPattern in PAPERS &&
+        t.finish.valid() && t.sheet.valid() && t.version in 1..2 && t.flap in FLAPS && t.decoration in DECORATIONS && t.sealMark in SEALS && t.paperPattern in PAPERS &&
         contrast(t.ink,t.paper) >= 4.5 && contrast(t.envelopeInk,t.envelope) >= if(t.decoration==FROST_FIBER) 5.0 else 4.5
     fun default(s: AppSettings): EnvelopeSnapshot = installed(s).firstOrNull { it.id == s.defaultEnvelopeTheme } ?: builtIn.first()
     fun forAi(s: AppSettings, id: String?): EnvelopeSnapshot {

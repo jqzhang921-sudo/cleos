@@ -11,6 +11,8 @@ import com.cleo.cleos.data.db.LoreEntity
 import com.cleo.cleos.data.db.MemoryEntity
 import com.cleo.cleos.data.db.MessageEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -20,6 +22,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.util.Base64
 
@@ -54,6 +58,7 @@ data class ImportedLore(
     val position: Int,
     /** The file says this one is off; it is kept, and not given to the TA. */
     val enabled: Boolean = true,
+    val trigger: LoreTrigger = LoreTrigger.DEFAULT,
 )
 
 /** A 角色卡: who another app's character is, as that app wrote them. */
@@ -136,7 +141,7 @@ object ForeignMemory {
                 null
             } else {
                 topic(
-                    kind = MemoryKinds.of(key(e, KIND_KEYS)?.lowercase())?.key ?: "profile",
+                    kind = key(e, KIND_KEYS)?.let { raw -> MemoryKinds.of(raw) ?: MemoryKinds.of(raw.lowercase()) }?.key ?: "profile",
                     name = name.orEmpty(),
                     summary = summary.orEmpty(),
                     details = details,
@@ -293,9 +298,15 @@ object ForeignFile {
 
     /** Throws [ImportException] when the file holds nothing that can be read at all. */
     fun read(text: String): ForeignExport {
-        val body = text.trim()
+        val body = text.removePrefix("\uFEFF").trim()
         if (body.isEmpty()) throw ImportException("文件是空的")
+        if (PolarisArchive.isMarkdownExport(body)) {
+            throw ImportException("这是 Polaris 的 Markdown 聊天报告。请选择完整备份 ZIP 或单聊 JSON，才能保留消息角色和时间")
+        }
         val json = runCatching { Json.parseToJsonElement(body) }.getOrNull()
+        (json as? JsonObject)?.let(PolarisArchive::readSingleIfPresent)?.let {
+            return ForeignExport(chats = listOf(it))
+        }
         // One JSON document: an object is a module, an array is a list of memory entries (as ever).
         // Older Operit exports are a bare array of ChatHistory objects, not memory entries.
         val legacy = json as? JsonArray
@@ -416,18 +427,40 @@ object ForeignFile {
     private fun entry(e: JsonObject, book: String, position: Int): ImportedLore? {
         val content = text(e["content"]).orEmpty()
         if (content.isEmpty()) return null
-        val keys = keyList(e["keys"]) + keyList(e["secondary_keys"])
-        // A world book's entries are the ones that say which words bring them up. Without that it is
-        // some other app's memory file, and it is read as one.
-        if (keys.isEmpty() && text(e["comment"]) == null && number(e["insertion_order"]) == null) return null
-        val title = text(e["comment"]).orEmpty().ifEmpty { keys.firstOrNull().orEmpty() }.ifEmpty { content.take(TITLE_FROM_CONTENT) }
+        val extensions = e["extensions"] as? JsonObject
+        fun flag(key: String) = (e[key] as? JsonPrimitive)?.booleanOrNull
+        fun extensionFlag(key: String) = (extensions?.get(key) as? JsonPrimitive)?.booleanOrNull
+        fun keywords(key: String, fallback: String) = keyList(e[key] ?: e[fallback])
+            .map { it.take(LoreKeys.KEY_MAX) }.distinct().take(80)
+        val keys = keywords("keys", "key")
+        val secondary = keywords("secondary_keys", "keysecondary")
+        val constant = flag("constant") == true
+        val order = number(e["insertion_order"] ?: e["order"])?.toInt()
+        val label = text(e["comment"]) ?: text(e["name"])
+        if (keys.isEmpty() && label == null && order == null && !constant) return null
+        val title = label ?: keys.firstOrNull() ?: content.take(TITLE_FROM_CONTENT)
+        val condition = if (flag("selective") == true) {
+            when (number(e["selectiveLogic"] ?: extensions?.get("selectiveLogic"))) {
+                1L -> LoreCondition.NOT_ALL
+                2L -> LoreCondition.NONE
+                3L -> LoreCondition.ALL
+                else -> LoreCondition.ANY
+            }
+        } else null
         return ImportedLore(
             book = book,
             title = title.take(TITLE_MAX),
             keys = keys,
             content = content,
-            position = number(e["insertion_order"])?.toInt() ?: position,
-            enabled = (e["enabled"] as? JsonPrimitive)?.booleanOrNull != false,
+            position = order ?: position,
+            enabled = flag("enabled") != false && flag("disable") != true,
+            trigger = LoreTrigger(
+                constant = constant, secondary = secondary, condition = condition,
+                caseSensitive = flag("case_sensitive") ?: flag("caseSensitive") ?: extensionFlag("case_sensitive") ?: false,
+                wholeWords = flag("matchWholeWords") ?: extensionFlag("match_whole_words") ?: false,
+                priority = number(e["priority"])?.toInt() ?: 0,
+                literalKeys = flag("use_regex") != true,
+            ),
         )
     }
 
@@ -655,10 +688,9 @@ class ForeignImport(
 
     /** What one import made, for the line the page shows. */
     suspend fun import(uri: Uri, companionId: Long): ForeignImportResult = withContext(Dispatchers.IO) {
-        val bytes = resolver.openInputStream(uri)?.use { readAtMost(it, MAX_BYTES) } ?: throw ImportException("打不开这个文件")
-        val chatbox = if (DocxText.isZip(bytes)) ChatboxArchive.readIfPresent(bytes, cache) else null
-        val file = chatbox?.let { ForeignExport(chats = it) }
-            ?: ForeignFile.read(bytes, runCatching { resolver.getType(uri) }.getOrNull())
+        val file = readExport(uri)
+        val chatbox = file.chats.any { it.sourceKey?.startsWith("chatbox:") == true }
+        val polaris = file.chats.any { it.sourceKey?.startsWith("polaris:") == true }
         val now = System.currentTimeMillis()
         var target = companionId
         val made = mutableListOf<Pair<Long, String>>()
@@ -685,7 +717,7 @@ class ForeignImport(
         var importedChats = 0
         var cut = false
         db.withTransaction {
-            val existing = if (chatbox == null) null else db.conversations().importSources(target).toMutableSet()
+            val existing = if (logs.any { it.sourceKey != null }) db.conversations().importSources(target).toMutableSet() else null
             for (log in logs) {
                 if (log.messages.isEmpty()) continue
                 if (log.sourceKey != null && existing?.add(log.sourceKey) == false) continue
@@ -709,8 +741,50 @@ class ForeignImport(
             chatMessages = written,
             chatConversations = importedChats,
             chatTruncated = cut,
-            chatbox = chatbox != null,
+            chatbox = chatbox,
+            polaris = polaris,
         )
+    }
+
+    private suspend fun readExport(uri: Uri): ForeignExport {
+        val source = resolver.openInputStream(uri) ?: throw ImportException("打不开这个文件")
+        source.buffered().use { input ->
+            input.mark(4)
+            val isZip = DocxText.isZip(ByteArray(4) { input.read().toByte() })
+            input.reset()
+            if (isZip) return readZipExport(uri, input)
+            return ForeignFile.read(readAtMost(input, MAX_BYTES), runCatching { resolver.getType(uri) }.getOrNull())
+        }
+    }
+
+    private suspend fun readZipExport(uri: Uri, input: InputStream): ForeignExport {
+        val descriptor = try { resolver.openFileDescriptor(uri, "r") }
+        catch (_: IOException) { null }
+        catch (_: SecurityException) { null }
+        descriptor?.use {
+            PolarisArchive.readIfPresent(File("/proc/self/fd/${it.fd}"))?.let { chats ->
+                return ForeignExport(chats = chats)
+            }
+        }
+        // Some document providers only expose a stream. Stage the ZIP on disk so even a
+        // large attachment does not need to be read into memory to access stores/chat.json.
+        val temp = File.createTempFile("foreign-import-", ".zip", cache)
+        try {
+            val context = currentCoroutineContext()
+            try {
+                temp.outputStream().use { input.copyToBounded(it, MAX_STAGED_ZIP, context::ensureActive) }
+            } catch (_: ImportException) {
+                throw ImportException("ZIP 超过 512 MB，请减少附件或用单聊 JSON 分批导入")
+            }
+            PolarisArchive.readIfPresent(temp)?.let { return ForeignExport(chats = it) }
+            val bytes = temp.inputStream().use { readAtMost(it, MAX_BYTES) }
+            ChatboxArchive.readIfPresent(bytes, cache)?.let { return ForeignExport(chats = it) }
+            return ForeignFile.read(bytes, runCatching { resolver.getType(uri) }.getOrNull())
+        } catch (_: IOException) {
+            throw ImportException("读取 ZIP 失败，请检查文件或先保存到手机本地")
+        } finally {
+            temp.delete()
+        }
     }
 
     /** Memory topics merge into what the TA already has: the same name fills in, a new name is added. */
@@ -720,13 +794,6 @@ class ForeignImport(
         var moved = 0
         db.withTransaction {
             val have = db.memories().allFor(companionId).toMutableList()
-            // Every topic's line goes with every message, so a kind holds [MemoryKinds.PER_KIND] of
-            // them and no more, the same as when the TA remembers something itself: a person who
-            // brings over more than that is told where the rest went rather than quietly making
-            // every message longer.
-            val room = MemoryKinds.all
-                .associate { kind -> kind.key to (MemoryKinds.PER_KIND - have.count { it.kind == kind.key }).coerceAtLeast(0) }
-                .toMutableMap()
             // What a full kind cannot take goes to 设定, which is only a list of titles until the TA
             // looks one up: nothing there costs what a memory would have, and a person who handed
             // over a pile of them gets the pile rather than two thirds of it. The ones already
@@ -734,8 +801,13 @@ class ForeignImport(
             val kept = db.lore().allFor(companionId)
             val known = kept.map { it.title.trim() to it.content.trim() }.toMutableSet()
             var position = (kept.filter { it.book == MOVED_BOOK }.maxOfOrNull { it.position } ?: -1) + 1
-            for (m in imported) {
-                val same = have.firstOrNull { it.name.trim() == m.name.trim() }
+            for (incoming in imported) {
+                val kind = MemoryKinds.resolve(incoming.kind, have)?.key ?: incoming.kind
+                val m = incoming.copy(kind = kind)
+                val same = have.firstOrNull {
+                    it.name.trim() == m.name.trim() &&
+                        (it.kind == m.kind || (!MemoryKinds.isCustom(it.kind) && !MemoryKinds.isCustom(m.kind)))
+                }
                 if (same != null) {
                     val old = MemoryDetails.decode(same.details)
                     val merged = (old + m.details.filter { it !in old }).take(MemoryKinds.DETAILS)
@@ -747,8 +819,7 @@ class ForeignImport(
                     }
                     continue
                 }
-                if ((room[m.kind] ?: 0) > 0) {
-                    room[m.kind] = (room[m.kind] ?: 1) - 1
+                if (MemoryKinds.of(m.kind) != null && have.count { it.kind == m.kind } < MemoryKinds.PER_KIND) {
                     val entity = m.entity(companionId, now)
                     // Kept in [have] as well, so a file naming the same topic twice makes one.
                     have += entity.copy(id = db.memories().insert(entity))
@@ -784,24 +855,38 @@ class ForeignImport(
     private suspend fun addLore(entries: List<ImportedLore>, companionId: Long, now: Long): Int {
         if (entries.isEmpty()) return 0
         return db.withTransaction {
-            val have = db.lore().allFor(companionId).map { it.title.trim() to it.content.trim() }.toMutableSet()
+            val have = db.lore().allFor(companionId).associateBy { it.title.trim() to it.content.trim() }.toMutableMap()
             var added = 0
             for (e in entries) {
-                if (!have.add(e.title.trim() to e.content.trim())) continue
-                db.lore().insert(
-                    LoreEntity(
+                val content = e.content.take(CONTENT_MAX)
+                val identity = e.title.trim() to content.trim()
+                val prior = have[identity]
+                if (prior != null) {
+                    // Recover metadata lost by older imports when the original file is imported again.
+                    val oldKeys = LoreKeys.decode(prior.keys)
+                    if (prior.activation == null && prior.source == MemoryEntity.SOURCE_IMPORT &&
+                        prior.book == e.book && (oldKeys == e.keys + e.trigger.secondary || oldKeys == e.keys || oldKeys.isEmpty())) {
+                        val updated = prior.copy(keys = LoreKeys.encode(e.keys), position = e.position,
+                            enabled = prior.enabled && e.enabled, updatedAt = now, activation = e.trigger.encode())
+                        db.lore().update(updated)
+                        have[identity] = updated
+                    }
+                    continue
+                }
+                val entry = LoreEntity(
                         companionId = companionId,
                         book = e.book,
                         title = e.title,
                         keys = LoreKeys.encode(e.keys),
-                        content = e.content.take(CONTENT_MAX),
+                        content = content,
                         enabled = e.enabled,
                         position = e.position,
                         source = MemoryEntity.SOURCE_IMPORT,
                         createdAt = now,
                         updatedAt = now,
-                    ),
+                        activation = e.trigger.encode(),
                 )
+                have[identity] = entry.copy(id = db.lore().insert(entry))
                 added++
             }
             added
@@ -869,6 +954,7 @@ class ForeignImport(
         // Text only, even years of memories stay far below this. Old exports with pictures inside
         // ran to hundreds of MB, more than a phone can hold as one JSON tree.
         private const val MAX_BYTES = 32 * 1024 * 1024
+        private const val MAX_STAGED_ZIP = 512L * 1024 * 1024
 
         /** One line of a chat log, and one 设定 entry: past this it is not a line anyone reads. */
         private const val CONTENT_MAX = 20_000
@@ -906,6 +992,7 @@ data class ForeignImportResult(
     /** The log was longer than one conversation takes, and its beginning was left out. */
     val chatTruncated: Boolean = false,
     val chatbox: Boolean = false,
+    val polaris: Boolean = false,
 ) {
     /** What the person is told afterwards, whichever of the four modules the file had. */
     fun said(): String {
@@ -947,8 +1034,11 @@ data class ForeignImportResult(
         } else "接上 ${chatMessages} 句聊天"
         // Nothing to say means everything the file held was already here: it read fine, there was
         // just nothing new in it. (A file that could not be read at all throws instead.)
-        if (parts.isEmpty()) return if (chatbox) "这份 Chatbox 备份里的聊天已导入当前 TA。"
-            else "这个文件读下来了，里面的东西这边都已经有了，没有新的。"
+        if (parts.isEmpty()) return when {
+            chatbox -> "这份 Chatbox 备份里的聊天已导入当前 TA。"
+            polaris -> "这些 Polaris 对话已导入当前 TA，重复会话已跳过。"
+            else -> "这个文件读下来了，里面的东西这边都已经有了，没有新的。"
+        }
         val tail = buildString {
             when (newTas.size) {
                 1 -> append("，都归他")
@@ -956,6 +1046,7 @@ data class ForeignImportResult(
             }
             if (chatTruncated) append("。聊天太长，只接上了最近的一部分")
             if (chatbox) append("。Chatbox 聊天以文字导入，图片、附件和设置留在原备份里")
+            if (polaris) append("。Polaris 私聊文字已导入当前 TA，已导入过的对话会跳过。群聊、附件、角色记忆和设置留在原文件里")
         }
         return parts.joinToString("，") + tail + "。"
     }

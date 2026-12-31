@@ -5,7 +5,18 @@ import kotlinx.serialization.json.Json
 
 /** A picture sent in the chat. [file] is a name inside ImageStore. */
 @Serializable
-data class MessageImage(val file: String, val width: Int, val height: Int, val source: String? = null, val credit: PhotoCredit? = null)
+data class MessageImage(
+    val file: String,
+    val width: Int,
+    val height: Int,
+    val source: String? = null,
+    val credit: PhotoCredit? = null,
+    val videoFile: String? = null,
+    val pdfPage: Int? = null,
+    @kotlinx.serialization.Transient val videoBytes: Long = 0L,
+) {
+    fun localFiles(): List<String> = listOfNotNull(file, videoFile)
+}
 
 /** Kept with the downloaded file through history, backup and restore. */
 @Serializable

@@ -7,6 +7,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.await
 import androidx.work.workDataOf
 import com.cleo.cleos.CleosApp
 import com.cleo.cleos.Notifier
@@ -70,6 +71,9 @@ object LaterRules {
      * while the two are talking.
      */
     const val UNANSWERED_MAX = 2
+
+    fun unansweredLimitReached(unanswered: Int, letModelDecide: Boolean): Boolean =
+        !letModelDecide && unanswered >= UNANSWERED_MAX
 
     /** "40 分钟", "2 小时 15 分钟", "1 天 3 小时". */
     fun span(minutes: Long): String {
@@ -211,7 +215,7 @@ class Later(
                 putOff = current != null,
             ),
         )
-        enqueue(KIND_WAKE, id, due, ExistingWorkPolicy.REPLACE)
+        enqueue(KIND_WAKE, id, due, ExistingWorkPolicy.REPLACE).await()
         wantsNotifications.value = true
         return LaterRules.noted(m, grace, zoned(due), zoned(now))
     }
@@ -246,7 +250,7 @@ class Later(
             return stillInTime(note, ta, LaterRules.SOON_MINUTES, "一直在聊，没找到空说")
         }
         val lastSaid = db.messages().lastUserFor(ta.id)
-        if (db.wakes().sentSince(ta.id, lastSaid ?: 0L) >= LaterRules.UNANSWERED_MAX) {
+        if (LaterRules.unansweredLimitReached(db.wakes().sentSince(ta.id, lastSaid ?: 0L), ta.proactiveWithoutReply)) {
             // Left for the next reply to take in, if the person writes while it is still in time.
             log(ta, WakeEntity.HELD, "前面自己说的还没回，这件先不推，等你回来再说")
             return null
@@ -301,7 +305,7 @@ class Later(
 
     private suspend fun conversationFor(note: LaterEntity, ta: CompanionEntity): Long =
         note.conversationId?.takeIf { db.conversations().get(it) != null }
-            ?: db.conversations().latestFor(ta.id)?.id
+            ?: db.conversations().latestEverydayFor(ta.id)?.id
             ?: chat.newConversation(ta.id)
 
     /** When the person's days usually start and end, from when they wrote lately. */
@@ -327,7 +331,7 @@ class Later(
         if (now.isAfter(window.endInclusive)) return over(greeting, day)
         val ta = companions.current()
         if (!ta.proactive) return over(greeting, day)
-        val conversationId = db.conversations().latestFor(ta.id)?.id ?: return over(greeting, day)
+        val conversationId = db.conversations().latestEverydayFor(ta.id)?.id ?: return over(greeting, day)
         val lastToday = db.messages().userTimesSince(RoutineRules.startOf(day, now.zone).toInstant().toEpochMilli()).maxOrNull()
         when (greeting) {
             // Come to talk already: whatever greeting there is, it is in the replies.
@@ -339,7 +343,7 @@ class Later(
         if (!inUse()) return RoutineRules.CHECK_MINUTES
         if (chat.busy(conversationId) || chat.isTyping(conversationId)) return LaterRules.SOON_MINUTES
         val lastSaid = db.messages().lastUserFor(ta.id)
-        if (db.wakes().sentSince(ta.id, lastSaid ?: 0L) >= LaterRules.UNANSWERED_MAX) {
+        if (LaterRules.unansweredLimitReached(db.wakes().sentSince(ta.id, lastSaid ?: 0L), ta.proactiveWithoutReply)) {
             log(ta, WakeEntity.HELD, "前面自己说的还没回，这次不打招呼",
                 if (greeting == Greeting.Morning) com.cleo.cleos.data.db.WakeActivityEntity.MORNING else com.cleo.cleos.data.db.WakeActivityEntity.NIGHT)
             return over(greeting, day)
@@ -384,7 +388,7 @@ class Later(
     private suspend fun nextDay(greeting: Greeting, day: LocalDate): Long? {
         val next = day.plusDays(1)
         val at = (RoutineRules.window(greeting, habits(), next, zone())?.start ?: RoutineRules.startOf(next, zone())).toInstant().toEpochMilli()
-        enqueue(kindOf(greeting), 0, maxOf(at, clock() + 60_000L), ExistingWorkPolicy.APPEND_OR_REPLACE)
+        enqueue(kindOf(greeting), 0, maxOf(at, clock() + 60_000L), ExistingWorkPolicy.APPEND_OR_REPLACE).await()
         return null
     }
 
@@ -420,7 +424,7 @@ class Later(
                     db.later().delete(note.id)
                     db.companions().get(note.companionId)?.let { log(it, WakeEntity.EXPIRED, "手机没在到时候叫醒") }
                 } else {
-                    enqueue(KIND_WAKE, note.id, maxOf(note.dueAt, now), ExistingWorkPolicy.KEEP)
+                    enqueue(KIND_WAKE, note.id, maxOf(note.dueAt, now), ExistingWorkPolicy.KEEP).await()
                 }
             }
             for (letter in db.letters().onTheirWay(now)) {
@@ -476,12 +480,12 @@ class Later(
      * a few metres away. Offline, the request fails and the note tries again in a while, until it
      * is past its time.
      */
-    private fun enqueue(kind: String, id: Long, at: Long, policy: ExistingWorkPolicy) {
+    private fun enqueue(kind: String, id: Long, at: Long, policy: ExistingWorkPolicy): androidx.work.Operation {
         val request = OneTimeWorkRequestBuilder<LaterWorker>()
             .setInitialDelay((at - clock()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
             .setInputData(workDataOf(KEY_KIND to kind, KEY_ID to id))
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork("$kind-$id", policy, request)
+        return WorkManager.getInstance(context).enqueueUniqueWork("$kind-$id", policy, request)
     }
 
     /**
@@ -490,8 +494,8 @@ class Later(
      * and a note that came due mid-conversation should be looked at again soon after the talking
      * stops, not half an hour later when it may be past its time.
      */
-    fun again(kind: String, id: Long, minutes: Long) {
-        enqueue(kind, id, clock() + minutes * 60_000L, ExistingWorkPolicy.APPEND_OR_REPLACE)
+    suspend fun again(kind: String, id: Long, minutes: Long) {
+        enqueue(kind, id, clock() + minutes * 60_000L, ExistingWorkPolicy.APPEND_OR_REPLACE).await()
     }
 
     companion object {
@@ -524,7 +528,7 @@ class LaterWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val id = inputData.getLong(Later.KEY_ID, -1)
         val kind = inputData.getString(Later.KEY_KIND) ?: Later.KIND_WAKE
         val wait = when (kind) {
-            Later.KIND_LETTER -> later.letterArrived(id)
+            Later.KIND_LETTER -> if ((applicationContext as CleosApp).container.letters.deliver(id)) later.letterArrived(id) else LaterRules.RETRY_MINUTES
             Later.KIND_MORNING -> later.greet(Greeting.Morning)
             Later.KIND_NIGHT -> later.greet(Greeting.Night)
             else -> later.wake(id)

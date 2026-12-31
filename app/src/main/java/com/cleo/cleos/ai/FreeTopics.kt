@@ -8,6 +8,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.await
 import androidx.work.workDataOf
 import com.cleo.cleos.CleosApp
 import com.cleo.cleos.Notifier
@@ -67,7 +68,7 @@ class FreeTopics(
         val ta = db.conversations().get(conversationId)?.companionId?.let { db.companions().get(it) }
             ?.takeIf { it.freeTopicEnabled } ?: throw ToolFailure("想找你聊已关闭", "")
         val level = FreeTopicRules.level(ta.freeTopicLevel)
-        if (!plans.propose(conversationId, minutes.coerceIn(level.minMinutes, level.maxMinutes), revision))
+        if (!plans.propose(conversationId, minutes.coerceIn(level.minMinutes, level.planMaxMinutes), revision))
             throw ToolFailure("对方正在输入，旧安排已取消", "")
         return "已记录，当前回复结束后安排。可选范围 ${FreeTopicRules.intervalText(level)}；免打扰和每日次数仍优先。"
     }
@@ -132,13 +133,13 @@ class FreeTopics(
         }
     }
 
-    fun enqueue(id: Long, at: Long, policy: ExistingWorkPolicy) {
+    internal suspend fun enqueue(id: Long, at: Long, policy: ExistingWorkPolicy) {
         val request = OneTimeWorkRequestBuilder<FreeTopicWorker>()
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
             .setInitialDelay((at - System.currentTimeMillis()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
             .setInputData(workDataOf("companion" to id))
             .build()
-        work.enqueueUniqueWork("free-topic-$id", policy, request)
+        work.enqueueUniqueWork("free-topic-$id", policy, request).await()
     }
 
     suspend fun run(id: Long): Long? {
@@ -151,12 +152,12 @@ class FreeTopics(
         val day = now.toLocalDate().toEpochDay()
         val attempts = if (state.attemptDay == day) state.attempts else 0
         val conversations = db.conversations().idsFor(id).toSet()
-        val target = db.conversations().latestFor(id)?.id
+        val target = db.conversations().latestEverydayFor(id)?.id
         val lastUser = db.messages().lastUserFor(id)
         val reason = FreeTopicRules.held(true, FreeTopicRules.quiet(now, ta.freeTopicQuietOn, start(ta), end(ta)),
             conversations.any { chat.busy(it) || chat.isTyping(it) },
             if (lastUser == null) null else db.messages().lastActivityFor(id), stamp,
-            db.wakes().sentSince(id, lastUser ?: 0L), attempts, level.dailyMax)
+            db.wakes().sentSince(id, lastUser ?: 0L), attempts, level.dailyMax, ta.proactiveWithoutReply, level.idleMs)
         val next = if (attempts >= level.dailyMax) {
             FreeTopicRules.outsideQuiet(now.plusDays(1).withHour(8).withMinute(0).withSecond(0).withNano(0),
                 ta.freeTopicQuietOn, start(ta), end(ta)).toInstant().toEpochMilli()
@@ -176,13 +177,20 @@ class FreeTopics(
         if (active.putIfAbsent(id, mine) != null) return next
         try {
             val wakeRevision = plans.invalidate(target)
-            val result = chat.wake(target, FreeTopicRules.instruction + "\n本次可选择 ${FreeTopicRules.intervalText(level)} 后再看看。", followUp = true, source = com.cleo.cleos.data.db.WakeActivityEntity.FREE, allowed = {
+            val instruction = buildString {
+                appendLine(FreeTopicRules.instruction)
+                if (level.id == FreeTopicRules.CLINGY) appendLine(FreeTopicRules.sharing)
+                append("本次可选择 ${FreeTopicRules.intervalText(level)} 后再看看。")
+            }
+            val result = chat.wake(target, instruction, followUp = true, source = com.cleo.cleos.data.db.WakeActivityEntity.FREE, allowed = {
                 val current = db.companions().get(id)
                 current != null && current.freeTopicEnabled && db.freeTopics().get(id)?.nextAt == next &&
                     !FreeTopicRules.quiet(now(), current.freeTopicQuietOn, start(current), end(current)) &&
                     !conversations.any { chat.isTyping(it) || (it != target && chat.busy(it)) } &&
-                    db.messages().lastActivityFor(id)?.let { System.currentTimeMillis() - it >= FreeTopicRules.IDLE_MS } == true &&
-                    db.wakes().sentSince(id, db.messages().lastUserFor(id) ?: 0L) < LaterRules.UNANSWERED_MAX
+                    db.messages().lastActivityFor(id)?.let { System.currentTimeMillis() - it >= FreeTopicRules.level(current.freeTopicLevel).idleMs } == true &&
+                    !LaterRules.unansweredLimitReached(
+                        db.wakes().sentSince(id, db.messages().lastUserFor(id) ?: 0L), current.proactiveWithoutReply,
+                    )
             })
             when (result) {
                 is ChatRepository.WakeResult.Sent -> {

@@ -1,0 +1,24 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cleos · 回音信箱</title><link rel="stylesheet" href="/style.css">
+<main class="mailbox"><header><a href="/"><strong>Cleos</strong></a><span>回音信箱</span></header>
+<section class="hero"><div><h1>想让 Cleos 多点什么？</h1><p>给喜欢的愿望投票，看看进展。<br>有新点子或遇到问题，写封信告诉我们。</p></div><img src="/mail.svg" alt=""></section>
+<nav class="switcher" aria-label="回音信箱">
+<a href="/wall" aria-controls="browse">逛许愿墙</a><a href="/feedback" aria-controls="write">写封信</a>
+</nav>
+<section id="browse" class="wall" hidden>
+<nav class="rail" id="tabs" aria-label="开发进度"></nav>
+<div class="filters"><input id="search" type="search" placeholder="搜索功能或版本" aria-label="搜索愿望"><select id="order" aria-label="排序"><option value="hot">按支持数</option><option value="mine">我支持的</option></select></div>
+<p id="wallError" role="alert"></p><section id="wall" aria-live="polite">正在整理心愿…</section>
+<p class="note">这里仅展示审核过的匿名概述。使用浏览器 Cookie 记住投票，每项可投一票，也能撤回。清除 Cookie 后会失去投票记录的访问权限。</p></section>
+<section id="write" hidden>
+<form class="card" id="letter"><fieldset><legend>这次想聊什么</legend><div class="types" id="types"></div></fieldset>
+<fieldset><legend>和哪个功能有关？</legend><div id="areas" class="chips"></div></fieldset>
+<label class="title" for="body" id="prompt">写下你的想法</label>
+<div class="paper"><textarea id="body" maxlength="1500" rows="5" required></textarea><small id="count">0 / 1500</small></div>
+<label id="extra" hidden>手机型号和 Cleos 版本 <small>选填</small><input id="device" maxlength="100" placeholder="例如 vivo X300，Cleos 0.42.26"></label>
+<input hidden id="website" tabindex="-1" autocomplete="off">
+<p id="error" role="alert"></p>
+<button class="send" id="send" disabled>投进信箱 <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 10 21 3l-7 18-3-8-8-3ZM11 13 21 3"/></svg></button>
+<p class="note">无需登录，来信保存在澳大利亚悉尼，原信仅维护者可见。许愿墙只展示审核后的匿名概述。请勿填写 API Key、联系方式或私聊原文。</p></form>
+<section class="card success" hidden id="done" role="status"><h2>收到你的来信啦！</h2><p id="receipt"></p><p>谢谢你花时间告诉我们。</p><button class="send" id="again">再写一封</button><a href="/wall" class="returnWall">回许愿墙看看 →</a></section></section></main>
+<script type="module" src="/app.js"></script><script type="module" src="/wall.js"></script></html>
+

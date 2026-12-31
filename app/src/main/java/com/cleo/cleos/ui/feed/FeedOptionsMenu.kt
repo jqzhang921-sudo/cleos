@@ -41,6 +41,7 @@ internal fun FeedOptionsMenu(
     onBrowse: () -> Unit,
     onEditBio: () -> Unit,
     onCover: () -> Unit,
+    onBackground: () -> Unit,
     onVisitSettings: () -> Unit,
     onSources: () -> Unit,
 ) {
@@ -84,6 +85,7 @@ internal fun FeedOptionsMenu(
                     HorizontalDivider(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = palette.content.copy(alpha = 0.10f))
                     FeedOptionRow(Icons.Rounded.EditNote, "编辑主页简介", expanded && !busy) { choose(onEditBio) }
                     FeedOptionRow(Icons.Rounded.Image, "查看与更换封面", expanded && !busy) { choose(onCover) }
+                    FeedOptionRow(Icons.Rounded.Image, "动态背景", expanded && !busy) { choose(onBackground) }
                 }
             }
         }

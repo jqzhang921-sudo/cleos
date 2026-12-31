@@ -5,8 +5,10 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="datastore/secrets.preferences_pb" />
+        <exclude domain="sharedpref" path="summon.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="datastore/secrets.preferences_pb" />
+        <exclude domain="sharedpref" path="summon.xml" />
     </device-transfer>
 </data-extraction-rules>

@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,7 +41,7 @@ internal fun WorldOutsideManagement(ta: CompanionEntity?, outside: List<WorldArt
         if (managing || outside.size >= WorldOutside.MAX_ITEMS) Text(if (outside.size >= WorldOutside.MAX_ITEMS) "窗外已满，移除一些旧见闻后才能新增；已有内容不会自动覆盖。"
             else "每位 TA 最多保存 ${WorldOutside.MAX_ITEMS} 条；移除旧见闻可腾出位置。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
         if (managing) {
-            Text("仅整理这位 TA 的窗外。切换来源会清空选择；书房与私人相册不受影响。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+            ExpandableHint("仅整理这位 TA 的窗外。切换来源会清空选择；书房与私人相册不受影响。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
             WorldOutsideSourceTabs(outside, filter, enabled = !removing && !preparing) { source ->
                 filter = source
                 selected = arrayListOf()

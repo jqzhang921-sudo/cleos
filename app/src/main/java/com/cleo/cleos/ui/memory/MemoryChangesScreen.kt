@@ -54,7 +54,7 @@ fun MemoryChangesScreen(onBack:()->Unit,onOpen:(Long)->Unit) {
                 GlassSurface(modifier=Modifier.fillMaxWidth(),shape=GlassShape.Rounded(24.dp),contentPadding=PaddingValues(16.dp)) {
                     Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         Text("检查重复和冲突",fontWeight=FontWeight.Medium,color=palette.content)
-                        Text("本地检查查找同名话题；请 TA 协助可检查不同说法。建议采用前不会改动旧记忆。",fontSize=13.sp,color=palette.contentSecondary)
+                        ExpandableHint("本地检查查找同名话题；请 TA 协助可检查不同说法。建议采用前不会改动旧记忆。",fontSize=13.sp,color=palette.contentSecondary)
                         Row {
                             TextButton(enabled=!busy,onClick={work{owner->problem=c.memoryOrganizer.organize(owner,false)}}){Text("本地检查")}
                             TextButton(enabled=!busy,onClick={confirmModel=true}){Text(if(busy)"正在处理…" else "请 TA 协助整理")}
@@ -63,7 +63,7 @@ fun MemoryChangesScreen(onBack:()->Unit,onOpen:(Long)->Unit) {
                         SlidingCapsuleTabs(listOf("待查看", "改动记录"), if (pendingOnly) 0 else 1, systemMotionEnabled()) {
                             pendingOnly = it == 0
                         }
-                        Text("改动最多保留最近 100 条。撤销前会核对当前版本；明确删除记忆时会同时清除相关历史，不能从这里恢复。",fontSize=12.sp,color=palette.contentSecondary)
+                        ExpandableHint("改动最多保留最近 100 条。撤销前会核对当前版本；明确删除记忆时会同时清除相关历史，不能从这里恢复。",fontSize=12.sp,color=palette.contentSecondary)
                     }
                 }
             }
@@ -113,7 +113,10 @@ fun MemoryChangesScreen(onBack:()->Unit,onOpen:(Long)->Unit) {
         dismissButton={TextButton(onClick={confirmModel=false}){Text("取消")}})
 }
 
-private fun changeTitle(e:MemoryChangeEntity)= when(e.state){"pending"->"待查看的整理建议";"review"->"需要核对的说法";"undone"->"已撤销";"rejected"->"已忽略";else->when(e.actor){"user"->"你修改了记忆";"organizer"->"已采用整理";else->"TA 更新了记忆"}}
+private fun changeTitle(e:MemoryChangeEntity)= when(e.state){
+    "pending"->if(e.actor=="organizer" && e.action=="remember") "DeepSeek 导入的记忆建议" else "待查看的整理建议"
+    "review"->"需要核对的说法";"undone"->"已撤销";"rejected"->"已忽略";else->when(e.actor){"user"->"你修改了记忆";"organizer"->"已采用整理";else->"TA 更新了记忆"}
+}
 
 @Composable private fun MemorySnapshot(rows:List<MemoryEntity>) {
     if(rows.isEmpty())Text("（无）",fontSize=13.sp)

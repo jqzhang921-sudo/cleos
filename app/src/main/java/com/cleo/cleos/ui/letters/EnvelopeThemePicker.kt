@@ -30,6 +30,11 @@ import com.cleo.cleos.data.EnvelopeThemes
 import com.cleo.cleos.ui.common.appContainer
 import kotlinx.coroutines.launch
 import java.util.UUID
+import com.cleo.cleos.data.Stationery
+import com.cleo.cleos.data.LetterAssets
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 
 @Composable
 fun EnvelopeThemePicker(selected: EnvelopeSnapshot? = null, onPick: ((EnvelopeSnapshot) -> Unit)? = null, onDismiss: () -> Unit) {
@@ -44,43 +49,83 @@ fun EnvelopeThemePicker(selected: EnvelopeSnapshot? = null, onPick: ((EnvelopeSn
     var editorRevision by remember { mutableIntStateOf(0) }
     var more by remember { mutableStateOf(false) }
     val themes=EnvelopeThemes.installed(s)
-    val current=themes.firstOrNull { it.id==selectedId } ?: EnvelopeThemes.default(s)
+    val base=themes.firstOrNull { it.id==selectedId } ?: EnvelopeThemes.default(s)
+    var paper by remember { mutableStateOf(selected?.takeUnless { it==base }) }
+    var paperPicked by remember { mutableStateOf(false) }
+    val current=paper?.let { Stationery.pair(base,it) } ?: base
+    var pickingPaper by remember { mutableStateOf(false) }
+    val papers=Stationery.presets+s.customEnvelopeThemes
+    val context=LocalContext.current
+    val assets=remember(context){LetterAssets(c.images,context.contentResolver)}
+    var sending by remember { mutableStateOf<EnvelopeSnapshot?>(null) }
+    val exporting=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val item=sending
+        if(uri!=null && item!=null) scope.launch {
+            busy=true
+            try { assets.export(uri,item);notice="已导出样式和背景图" }
+            catch(e:Exception) { notice="导出失败，请检查存储空间" } finally {busy=false}
+        }
+    }
+    val importing=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if(uri!=null) scope.launch {
+            busy=true
+            try { editing=assets.importTheme(uri);notice="请检查预览，保存后加入主题" }
+            catch(e:Exception) { notice="无法导入，请检查主题文件和图片" } finally {busy=false}
+        }
+    }
+    val room=s.customEnvelopeThemes.size<EnvelopeThemes.MAX_CUSTOM
+    fun duplicate() {
+        editing=current.copy(version=2,id="custom-"+UUID.randomUUID(),name=current.name.take(36)+" 副本")
+        notice=null
+    }
     LaunchedEffect(s.defaultEnvelopeTheme,s.customEnvelopeThemes) { if(!touched) selectedId=EnvelopeThemes.default(s).id }
     fun change(block: (AppSettings)->AppSettings) {
         busy=true
         scope.launch { try { c.settings.update(block);notice="已保存" } catch(e:Exception) {notice="没能保存，请重试"} finally {busy=false} }
     }
     Dialog(onDismissRequest={if(!busy)onDismiss()},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-        BackHandler { if(!busy) { if(editing!=null)editing=null else onDismiss() } }
+        BackHandler { if(!busy) { if(editing!=null)editing=null else if(pickingPaper)pickingPaper=false else onDismiss() } }
         Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(12.dp),shape=RoundedCornerShape(26.dp)) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
             val compact=maxHeight<570.dp
             Column(Modifier.padding(if(compact)12.dp else 16.dp),verticalArrangement=Arrangement.spacedBy(if(compact)8.dp else 10.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Text(if(editing!=null) "自定义信封" else "信封主题",fontSize=20.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
-                    TextButton(enabled=!busy,onClick={if(editing!=null)editing=null else onDismiss()}) { Text(if(editing!=null) "返回" else "完成") }
+                    Text(if(editing!=null) "信封工坊" else if(pickingPaper) "选择信纸" else "信封主题",fontSize=20.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+                    TextButton(enabled=!busy,onClick={if(editing!=null)editing=null else if(pickingPaper)pickingPaper=false else onDismiss()}) { Text(if(editing!=null || pickingPaper) "返回" else "完成") }
                 }
                 val draft=editing
                 if(draft!=null) {
-                    key(draft.id,editorRevision) {ThemeEditor(draft,onChange={editing=it},onValidity={colorsValid=it},modifier=Modifier.weight(1f))}
+                    key(draft.id,editorRevision) {Studio(draft,papers,assets,change={editing=it},onValidity={colorsValid=it},modifier=Modifier.weight(1f))}
                     notice?.let { Text(it,fontSize=12.sp) }
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
                         TextButton(enabled=!busy,onClick={editing=EnvelopeThemes.builtIn.first().copy(id=draft.id,name=draft.name);editorRevision++;colorsValid=true}) { Text("重置样式") }
                         Button(enabled=!busy && colorsValid && EnvelopeThemes.valid(draft),onClick={
                             change { old -> old.copy(customEnvelopeThemes=EnvelopeThemes.custom(old.customEnvelopeThemes.filterNot{it.id==draft.id}+draft)) }
-                            touched=true;selectedId=draft.id;editing=null
+                            touched=true;selectedId=draft.id;paper=null;editing=null
                         }) { Text("保存样式") }
+                    }
+                } else if(pickingPaper) {
+                    TextButton(onClick={paper=null;paperPicked=false;pickingPaper=false}) { Text("跟随信封原配信纸") }
+                    LazyVerticalGrid(columns=GridCells.Adaptive(132.dp),modifier=Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                        items(papers) { p ->
+                            Column(Modifier.clickable { paper=p;paperPicked=true;pickingPaper=false;notice="已配 "+p.name }) {
+                                Box(Modifier.fillMaxWidth().height(178.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(2.dp))) {
+                                    LetterPage(p,Modifier.fillMaxSize()) { LetterWords(p,"","见字如面。\n\n\n","",true) }
+                                }
+                                Text(p.name,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 } else {
                     Text(if(compact) "寄出后样式固定，换默认也不改变旧信。" else "寄出时保存这封信的完整样式；以后修改默认或删除自定义主题，旧信仍保持原样。",fontSize=12.sp,lineHeight=18.sp)
                     LazyVerticalGrid(columns=GridCells.Adaptive(if(compact)104.dp else 138.dp),modifier=Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                         items(themes,key={it.id}) { t ->
-                            Column(Modifier.clip(RoundedCornerShape(16.dp)).background(Color(t.envelope)).envelopeTexture(t)
+                            Column(Modifier.clip(RoundedCornerShape(16.dp)).background(Color(t.envelope).copy(alpha=.16f))
                                 .border(if(t.id==current.id) 2.dp else .5.dp,if(t.id==current.id) MaterialTheme.colorScheme.primary else Color(t.envelopeInk).copy(alpha=.18f),RoundedCornerShape(16.dp))
-                                .clickable(enabled=!busy){touched=true;selectedId=t.id;notice=null}.padding(12.dp)) {
-                                EnvelopeArtwork(t,false,Modifier.fillMaxWidth().height(if(compact)36.dp else 58.dp))
-                                Text(t.name,color=Color(t.envelopeInk),fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=8.dp))
-                                Text(if(t.id==EnvelopeThemes.default(s).id) "默认信封" else if(t.id==current.id) "已选中" else " ",color=Color(t.envelopeInk).copy(alpha=.6f),fontSize=11.sp)
+                                .clickable(enabled=!busy){touched=true;selectedId=t.id;if(!paperPicked)paper=null;notice=null}.padding(12.dp)) {
+                                EnvelopeFace(t,mini=true)
+                                Text(t.name,color=MaterialTheme.colorScheme.onSurface,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=8.dp))
+                                Text(if(t.id==EnvelopeThemes.default(s).id) "默认信封" else if(t.id==current.id) "已选中" else " ",color=MaterialTheme.colorScheme.onSurface.copy(alpha=.65f),fontSize=11.sp)
                             }
                         }
                     }
@@ -89,19 +134,32 @@ fun EnvelopeThemePicker(selected: EnvelopeSnapshot? = null, onPick: ((EnvelopeSn
                         Switch(checked=s.aiEnvelopeChoice,enabled=!busy,onCheckedChange={enabled->change{it.copy(aiEnvelopeChoice=enabled)}})
                     }
                     if(!compact) Text(if(s.aiEnvelopeChoice) "平时仍用默认，只在适合时选已安装主题。" else "TA 固定沿用默认信封，不会随机更换。",fontSize=12.sp)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                        TextButton(enabled=!busy,onClick={pickingPaper=true}) { Text("信纸 · "+(paper?.name?.takeIf { paper in papers } ?: if(paper==null)"原配" else "已搭配"),maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.widthIn(max=150.dp)) }
+                        TextButton(enabled=!busy && (room || current.id.startsWith("custom-")),onClick={notice=null;if(current.id.startsWith("custom-")) editing=current else duplicate()}) { Text("信封工坊") }
+                    }
                     notice?.let { Text(it,fontSize=12.sp) }
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        TextButton(enabled=!busy,contentPadding=PaddingValues(horizontal=if(compact)8.dp else 12.dp),onClick={change{it.copy(defaultEnvelopeTheme=current.id)}}) { Text(if(compact) "默认" else "设为默认") }
+                        TextButton(enabled=!busy,contentPadding=PaddingValues(horizontal=if(compact)8.dp else 12.dp),onClick={
+                            if(current==base) change{it.copy(defaultEnvelopeTheme=current.id)}
+                            else if(room) {
+                                val pair=current.copy(id="custom-"+UUID.randomUUID(),name=current.name.take(35)+" · 配笺")
+                                change{it.copy(defaultEnvelopeTheme=pair.id,customEnvelopeThemes=it.customEnvelopeThemes+pair)}
+                                touched=true;selectedId=pair.id;paper=null
+                            } else notice="样式已满，请先整理自定义样式"
+                        }) { Text(if(compact) "默认" else "设为默认") }
                         if(onPick!=null) Button(enabled=!busy,contentPadding=PaddingValues(horizontal=if(compact)8.dp else 24.dp),onClick={onPick(current);onDismiss()}) { Text(if(compact) "使用" else "本次使用") }
                         Box {
                             TextButton(enabled=!busy,contentPadding=PaddingValues(horizontal=if(compact)8.dp else 12.dp),onClick={more=true}) {Text("更多")}
                             DropdownMenu(expanded=more,onDismissRequest={more=false}) {
-                                DropdownMenuItem(enabled=s.customEnvelopeThemes.size<EnvelopeThemes.MAX_CUSTOM,text={Text("新建样式")},onClick={more=false;editing=current.copy(id="custom-"+UUID.randomUUID(),name="我的信封");notice=null})
+                                DropdownMenuItem(enabled=room,text={Text("复制为新样式")},onClick={more=false;duplicate()})
+                                DropdownMenuItem(enabled=room,text={Text("导入主题")},onClick={more=false;importing.launch(arrayOf("*/*"))})
+                                DropdownMenuItem(text={Text("导出主题（含图片）")},onClick={more=false;sending=current;exporting.launch("Cleos-letter.json")})
                                 if(current.id.startsWith("custom-")) {
                                     DropdownMenuItem(text={Text("编辑样式")},onClick={more=false;editing=current;notice=null})
-                                    DropdownMenuItem(text={Text("删除样式")},onClick={more=false;change { old->old.copy(customEnvelopeThemes=old.customEnvelopeThemes.filterNot{it.id==current.id},defaultEnvelopeTheme=if(old.defaultEnvelopeTheme==current.id) "ink-white" else old.defaultEnvelopeTheme) };selectedId="ink-white"})
+                                    DropdownMenuItem(text={Text("删除样式")},onClick={more=false;change { old->old.copy(customEnvelopeThemes=old.customEnvelopeThemes.filterNot{it.id==current.id},defaultEnvelopeTheme=if(old.defaultEnvelopeTheme==current.id) "ink-white" else old.defaultEnvelopeTheme) };paper=null;selectedId="ink-white"})
                                 }
-                                DropdownMenuItem(text={Text("恢复默认")},onClick={more=false;change{it.copy(defaultEnvelopeTheme="ink-white",aiEnvelopeChoice=false)};selectedId="ink-white"})
+                                DropdownMenuItem(text={Text("恢复默认")},onClick={more=false;change{it.copy(defaultEnvelopeTheme="ink-white",aiEnvelopeChoice=false)};paper=null;selectedId="ink-white"})
                             }
                         }
                     }
@@ -113,31 +171,7 @@ fun EnvelopeThemePicker(selected: EnvelopeSnapshot? = null, onPick: ((EnvelopeSn
 }
 
 @Composable
-private fun ThemeEditor(theme: EnvelopeSnapshot,onChange:(EnvelopeSnapshot)->Unit,onValidity:(Boolean)->Unit,modifier:Modifier=Modifier) {
-    var valid by remember(theme.id) {mutableStateOf(mapOf("envelope" to true,"paper" to true,"seal" to true))}
-    LaunchedEffect(theme.id) {onValidity(true)}
-    fun checked(key:String,okay:Boolean) {valid=valid+(key to okay);onValidity(valid.values.all{it})}
-    Column(modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        OutlinedTextField(theme.name,{onChange(theme.copy(name=it.take(40)))},label={Text("样式名称")},singleLine=true,modifier=Modifier.fillMaxWidth())
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(theme.envelope)).envelopeTexture(theme).padding(16.dp)) {
-            EnvelopeArtwork(theme,false,Modifier.fillMaxWidth().height(70.dp))
-            Box(Modifier.fillMaxWidth().padding(top=14.dp).background(Color(theme.paper),RoundedCornerShape(10.dp)).letterPaper(theme).padding(14.dp)) {
-                Text("见字如面。\n把此刻想说的话，留在这封信里。",color=Color(theme.ink),fontSize=15.sp,lineHeight=25.sp)
-            }
-        }
-        ColorField("信封底色",theme.envelope,{checked("envelope",it)}) {onChange(theme.copy(envelope=it,envelopeInk=EnvelopeThemes.inkOn(it)))}
-        ColorField("信纸颜色",theme.paper,{checked("paper",it)}) {onChange(theme.copy(paper=it,ink=EnvelopeThemes.inkOn(it)))}
-        ColorField("封蜡颜色",theme.seal,{checked("seal",it)}) {onChange(theme.copy(seal=it))}
-        Choice("信封盖",listOf("v" to "三角","rounded" to "弧形","straight" to "平口"),theme.flap){onChange(theme.copy(flap=it))}
-        Choice("封蜡图案",EnvelopeThemes.SEALS.map{it to it},theme.sealMark){onChange(theme.copy(sealMark=it))}
-        Choice("装饰",listOf("none" to "无","sakura" to "花瓣","clouds" to "云","stars" to "星星","moon" to "月亮","leaves" to "叶子","sun" to "太阳","shells" to "贝壳","snow" to "雪花","maple" to "秋叶","stamp" to "邮戳","lace" to "蕾丝","aurora" to "极光","cherries" to "樱桃",EnvelopeThemes.FROST_FIBER to "雾光织纹"),theme.decoration){onChange(theme.copy(decoration=it))}
-        Choice("信纸纹理",listOf("plain" to "素纸","lined" to "横线","dots" to "点阵"),theme.paperPattern){onChange(theme.copy(paperPattern=it))}
-        Text("文字颜色随底色调整；样式只影响外观，不改变 TA 的性格和内容。",fontSize=12.sp)
-    }
-}
-
-@Composable
-private fun ColorField(label:String,color:Long,onValidity:(Boolean)->Unit,onChange:(Long)->Unit) {
+internal fun ColorField(label:String,color:Long,onValidity:(Boolean)->Unit,onChange:(Long)->Unit) {
     var hex by remember(color) {mutableStateOf("%06X".format(color and 0xFFFFFF))}
     OutlinedTextField(hex,{raw->
         hex=raw.removePrefix("#").take(6)
@@ -148,7 +182,7 @@ private fun ColorField(label:String,color:Long,onValidity:(Boolean)->Unit,onChan
 }
 
 @Composable
-private fun Choice(label:String,options:List<Pair<String,String>>,value:String,onChange:(String)->Unit) {
+internal fun Choice(label:String,options:List<Pair<String,String>>,value:String,onChange:(String)->Unit) {
     Text(label,fontSize=13.sp)
     FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
         options.forEach { (id,name)->FilterChip(selected=id==value,onClick={onChange(id)},label={Text(name)}) }

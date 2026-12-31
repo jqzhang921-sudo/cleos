@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.settings
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import android.media.MediaPlayer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -33,7 +34,7 @@ internal fun TaVoiceSection(ta: CompanionEntity, settings: AppSettings) {
     val service = Speech.service(settings)
     val targetScope = TaVoices.scope(settings)
     Section("${ta.name.ifBlank { "这个 TA" }}的音色") {
-        Text("平台和 Key 共用，音色可以各自选。保存后用于这位 TA 的私聊、群聊、朗读和下一次电话；正在进行的电话保持本次声音。",
+        ExpandableHint("平台和 Key 共用，音色可以各自选。保存后用于这位 TA 的私聊、群聊、朗读和下一次电话；正在进行的电话保持本次声音。",
             color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
         if (service == null || targetScope == null) {
             Text("先在下面配好共用的声音平台，再为这位 TA 挑音色。", color = palette.contentSecondary, fontSize = 13.sp)
@@ -72,13 +73,15 @@ private fun TaVoiceEditor(ta: CompanionEntity, settings: AppSettings, service: V
         Chip("单独选音色", selected = !shared) { if (!busy) { stopPreview(); shared = false; result = null } }
     }
     if (shared) {
-        Text("这位 TA 跟随共用音色；以后修改默认音色时也会跟着变。", color = palette.contentSecondary, fontSize = 12.sp)
+        ExpandableHint("这位 TA 跟随共用音色；以后修改默认音色时也会跟着变。", color = palette.contentSecondary, fontSize = 12.sp)
     } else {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Speech.builtIn(service).forEach { option -> Chip(option.label, selected = voice == option.id) { if (!busy) choose(option.id) } }
         }
-        OutlinedTextField(voice, { if (!busy) choose(it) }, label = { Text("这位 TA 的音色 ID") },
-            singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+        if (service != VoiceService.DeepSeek) {
+            OutlinedTextField(voice, { if (!busy) choose(it) }, label = { Text("这位 TA 的音色 ID") },
+                singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+        }
         if (service in setOf(VoiceService.MiniMax, VoiceService.Mossland, VoiceService.ElevenLabs)) {
             Chip(if (listing) "正在列出…" else "从音色列表里选", selected = false) { if (!busy) {
                 stopPreview(); listing = true; result = null

@@ -35,6 +35,7 @@ enum class VoiceService(val key: String, val label: String) {
     SiliconFlow("siliconflow", "硅基流动"),
     MiniMax("minimax", "MiniMax"),
     Mossland("mossland", "Mossland"),
+    DeepSeek("deepseek", "DeepSeek"),
     ElevenLabs("elevenlabs", "ElevenLabs"),
     OpenAI("openai", "OpenAI"),
     Other("api", "其他接口"),
@@ -66,6 +67,7 @@ object Speech {
     const val SILICONFLOW_MODEL = "FunAudioLLM/CosyVoice2-0.5B"
     const val OPENAI_BASE = "https://api.openai.com/v1"
     const val OPENAI_MODEL = "gpt-4o-mini-tts"
+    const val DEEPSEEK_BASE = "https://api.deepseek.com"
     const val MOSSLAND_BASE = "https://api.mosi.cn/v1"
     const val MOSSLAND_MODEL = "moss-tts-1.5-flash"
     const val ELEVENLABS_BASE = "https://api.elevenlabs.io/v1"
@@ -121,8 +123,36 @@ object Speech {
         VoiceService.SiliconFlow -> siliconFlowVoices
         VoiceService.MiniMax -> miniMaxVoices
         VoiceService.Mossland -> mosslandVoices
+        VoiceService.DeepSeek -> deepSeekVoices
         VoiceService.OpenAI -> openAiVoices
         VoiceService.ElevenLabs, VoiceService.Other -> emptyList()
+    }
+
+    private val deepSeekVoices = listOf(
+        VoiceOption("stella", "海星 Stella · 女声"),
+        VoiceOption("tide", "暗潮 Tide · 男声"),
+    )
+
+    internal fun deepSeekRequest(key: String, voice: String, text: String): Request {
+        val body = buildJsonObject {
+            put("text", text)
+            put("voice_id", voice)
+            put("format", "pcm")
+        }.toString()
+        return Request.Builder()
+            .url("$DEEPSEEK_BASE/v1/tools/tts")
+            .header("Authorization", "Bearer $key")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+    }
+
+    /** DeepSeek's PCM is 24 kHz mono signed 16-bit little endian. Package it after its size is known. */
+    internal fun deepSeekWav(pcm: ByteArray): ByteArray {
+        if (pcm.isEmpty()) throw SpeechException("DeepSeek 没回声音", category = "empty_audio")
+        if (pcm.size % 2 != 0) {
+            throw SpeechException("DeepSeek 返回的音频不完整，请重试", category = "invalid_audio")
+        }
+        return Voice.wavHeader(pcm.size, rate = 24_000) + pcm
     }
 
     /** What the settings screen plays to try a voice. */
@@ -175,7 +205,8 @@ object Speech {
      * changed voice makes it again.
      */
     fun readKey(s: AppSettings, service: VoiceService, text: String): String {
-        val of = listOf(service.key, voice(s, service), s.speechBaseUrl.trim(), s.speechModel.trim(), s.elevenModel.trim(), s.minimaxGlobal.toString(), text)
+        val profile = if (service == VoiceService.DeepSeek) "deepseek-pcm-wav" else service.key
+        val of = listOf(profile, voice(s, service), s.speechBaseUrl.trim(), s.speechModel.trim(), s.elevenModel.trim(), s.minimaxGlobal.toString(), text)
             .joinToString("\u0000")
         return MessageDigest.getInstance("SHA-1").digest(of.toByteArray()).joinToString("") { "%02x".format(it) }.take(24)
     }
@@ -196,6 +227,7 @@ object Speech {
         VoiceService.SiliconFlow -> SILICONFLOW_BASE
         VoiceService.MiniMax -> if (s.minimaxGlobal) MINIMAX_GLOBAL else MINIMAX_CN
         VoiceService.Mossland -> MOSSLAND_BASE
+        VoiceService.DeepSeek -> DEEPSEEK_BASE
         VoiceService.ElevenLabs -> ELEVENLABS_BASE
         VoiceService.OpenAI -> OPENAI_BASE
         VoiceService.Other -> s.speechBaseUrl.trim()
@@ -385,8 +417,9 @@ class Speaker(
         require(prefix.matches(Regex("[A-Za-z0-9_-]+")))
         return withContext(Dispatchers.IO) {
             val file = images.file("${prefix}${System.currentTimeMillis()}_${(1000..9999).random()}.${Speech.extension(mime)}")
-            try { file.writeBytes(bytes) } catch (e: Exception) { file.delete(); throw e }
-            val ms = runCatching {
+            val audio = VoiceWav.repair(bytes)
+            try { file.writeBytes(audio) } catch (e: Exception) { file.delete(); throw e }
+            val ms = VoiceWav.duration(audio) ?: runCatching {
                 MediaMetadataRetriever().use { r ->
                     r.setDataSource(file.path)
                     r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
@@ -434,16 +467,14 @@ class Speaker(
             VoiceService.SiliconFlow -> openAi(Speech.SILICONFLOW_BASE, key, Speech.openAiBody(Speech.SILICONFLOW_MODEL, voice, words))
             VoiceService.OpenAI -> openAi(Speech.OPENAI_BASE, key, Speech.openAiBody(Speech.OPENAI_MODEL, voice, words))
             VoiceService.Mossland -> openAi(Speech.MOSSLAND_BASE, key, Speech.openAiBody(Speech.MOSSLAND_MODEL, voice, words, voiceField = "voice_id"))
+            VoiceService.DeepSeek -> {
+                val (pcm, _) = fetch(Speech.deepSeekRequest(key, voice, words))
+                Speech.deepSeekWav(pcm) to "audio/wav"
+            }
             // A hand-filled address is the same address the chat uses, so it gets the same
             // second try when what came back says the path is wrong (see atRightAddress): the
             // relay that needed /v1 for the chat needs it for the voice too.
-            VoiceService.Other -> atRightAddress(ApiEndpoint(s.speechBaseUrl, key, s.speechModel)) { to ->
-                openAi(
-                    to.baseUrl,
-                    key,
-                    Speech.openAiBody(to.model, voice, words, format = Speech.speechFormat(to.baseUrl, to.model)),
-                )
-            }
+            VoiceService.Other -> customSound(s, key, voice, words)
             VoiceService.ElevenLabs -> fetch(
                 Request.Builder()
                     .url("${Speech.ELEVENLABS_BASE}/text-to-speech/$voice")
@@ -501,6 +532,43 @@ class Speaker(
             .post(body.toRequestBody(JSON))
             .build(),
     )
+
+    private suspend fun customSound(s: AppSettings, key: String, voice: String, words: String): Pair<ByteArray, String?> {
+        val qwen = QwenCloud.chatBase(s.speechBaseUrl)
+        if (qwen == null) return atRightAddress(ApiEndpoint(s.speechBaseUrl, key, s.speechModel)) { to ->
+            openAi(to.baseUrl, key, Speech.openAiBody(to.model, voice, words, format = Speech.speechFormat(to.baseUrl, to.model)))
+        }
+
+        val model = s.speechModel.trim()
+        if (!QwenCloud.supportsTts(qwen, model)) {
+            throw SpeechException("这个地域或模型不支持千问语音合成，请换成新加坡或北京的千问配音配置。")
+        }
+        val voiceId = voice.ifEmpty {
+            when (model) {
+                QwenCloud.TTS -> QwenCloud.DEFAULT_VOICE
+                QwenCloud.AUDIO_TTS, QwenCloud.AUDIO_TTS_PLUS -> QwenCloud.AUDIO_DEFAULT_VOICE
+                else -> throw SpeechException("请填写所选千问模型支持的音色 ID。")
+            }
+        }
+        val body = text(QwenCloud.ttsRequest(qwen, key, model, voiceId, words))
+        val url = QwenCloud.ttsAudioUrl(body) ?: throw SpeechException("千问没有返回合成音频。", category = "empty_audio")
+        // The returned media URL is signed. The service key belongs only on the synthesis request.
+        val audio = try {
+            http.fetch(Request.Builder().url(url).build()) { response ->
+                if (!response.isSuccessful) {
+                    throw SpeechException("千问音频下载失败（HTTP ${response.code}）。", category = "http_${response.code}")
+                }
+                response.body.bytes()
+            }
+        } catch (_: IOException) {
+            throw SpeechException("暂时无法下载千问音频，请重试。", category = "network_qwen_audio")
+        }
+        if (audio.size < 12 || String(audio, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+            String(audio, 8, 4, Charsets.US_ASCII) != "WAVE") {
+            throw SpeechException("千问返回了无法播放的音频。", category = "invalid_audio")
+        }
+        return VoiceWav.repair(audio) to "audio/wav"
+    }
 
     /**
      * One request whose answer is the audio; an answer that isn't says why, where it can. Given up at

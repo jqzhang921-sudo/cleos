@@ -1,5 +1,6 @@
 package com.cleo.cleos.ai
 
+import com.cleo.cleos.data.AppSettings
 import com.cleo.cleos.data.SecretStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,6 +31,9 @@ object Voice {
         VoicePreset("智谱", "https://open.bigmodel.cn/api/paas/v4", "glm-asr-2512"),
         VoicePreset("OpenAI", "https://api.openai.com/v1", "whisper-1"),
         VoicePreset("Mossland", "https://api.mosi.cn/v1", "moss-transcribe-1.0"),
+        VoicePreset("DeepSeek", Speech.DEEPSEEK_BASE, ""),
+        VoicePreset("千问 · 新加坡", QwenCloud.SINGAPORE, QwenCloud.ASR),
+        VoicePreset("千问 · 北京", QwenCloud.BEIJING, QwenCloud.ASR),
     )
 
     /** 16 kHz mono 16-bit: what speech models are trained on, and small enough to send. */
@@ -43,13 +47,49 @@ object Voice {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    fun usesDeepSeek(baseUrl: String): Boolean =
+        when (baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions")) {
+            Speech.DEEPSEEK_BASE, "${Speech.DEEPSEEK_BASE}/v1", "${Speech.DEEPSEEK_BASE}/v1/tools/asr" -> true
+            else -> false
+        }
+
+    fun ready(s: AppSettings): Boolean =
+        s.voiceBaseUrl.isNotBlank() && (usesDeepSeek(s.voiceBaseUrl) || s.voiceModel.isNotBlank())
+
     /** The transcription endpoint for a service's address, given down to /v1 or to the chat URL. */
-    fun url(baseUrl: String): String =
-        baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions").let { if (it.endsWith("/audio/transcriptions")) it else "$it/audio/transcriptions" }
+    fun url(baseUrl: String): String {
+        if (usesDeepSeek(baseUrl)) return "${Speech.DEEPSEEK_BASE}/v1/tools/asr"
+        return baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions")
+            .let { if (it.endsWith("/audio/transcriptions")) it else "$it/audio/transcriptions" }
+    }
+
+    internal fun request(to: ApiEndpoint, file: File): Request {
+        val model = to.model.trim()
+        val qwen = QwenCloud.chatBase(to.baseUrl)
+        if (qwen != null) {
+            if (!QwenCloud.supportsAsr(qwen, model)) {
+                throw ChatException("这个地域或模型不支持录音转文字。请在「发语音」里选千问转写模型。")
+            }
+            return QwenCloud.asrRequest(qwen, to.apiKey, model, file)
+        }
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM).apply {
+            if (!usesDeepSeek(to.baseUrl)) addFormDataPart("model", model)
+            addFormDataPart("file", file.name, file.asRequestBody("audio/wav".toMediaType()))
+        }.build()
+        return Request.Builder().url(url(to.baseUrl))
+            .header("Authorization", "Bearer ${to.apiKey}")
+            .post(body)
+            .build()
+    }
 
     /** The text in a transcription answer, `{"text": …}`; null when the answer isn't one. */
     fun text(body: String): String? =
-        runCatching { ((json.parseToJsonElement(body) as JsonObject)["text"] as? JsonPrimitive)?.contentOrNull }.getOrNull()
+        runCatching {
+            val root = json.parseToJsonElement(body) as? JsonObject ?: return null
+            if (root["error"] != null && root["error"] !is kotlinx.serialization.json.JsonNull) return null
+            fun transcript(obj: JsonObject?) = (obj?.get("text") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+            transcript(root) ?: transcript(root["data"] as? JsonObject) ?: transcript(root["result"] as? JsonObject)
+        }.getOrNull()
 
     /** The 44-byte header of a WAV file holding [dataBytes] of 16-bit PCM at [rate], mono unless [channels] says. */
     fun wavHeader(dataBytes: Int, rate: Int = RATE, channels: Int = 1): ByteArray =
@@ -83,8 +123,8 @@ object Voice {
 }
 
 /**
- * Voice to text over /audio/transcriptions, the shape OpenAI's Whisper set and most services
- * follow (SiliconFlow's SenseVoice, Zhipu's GLM-ASR). The key is the one filed for the
+ * Voice to text over /audio/transcriptions or a provider's own ASR API.
+ * The key is the one filed for the
  * address, the same way chat keys are: a service used for chat too needs no second key.
  */
 class Transcriber(http: OkHttpClient, private val secrets: SecretStore) {
@@ -92,35 +132,36 @@ class Transcriber(http: OkHttpClient, private val secrets: SecretStore) {
 
     /** Given up at once when the caller is cancelled (fetch): a call hung up mid-transcription ends then. */
     suspend fun transcribe(baseUrl: String, model: String, file: File): String = withContext(Dispatchers.IO) {
+        if (!file.isFile || file.length() <= 44L) throw ChatException("录音文件缺失或不完整，请重新录制。")
         val key = secrets.key(baseUrl)?.takeIf { it.isNotBlank() }
             ?: throw ChatException("语音转文字的服务还没有填 Key，去设置「发语音」里填上。")
         // The same second try the chat makes, for the same reason: an address copied off a
         // relay's front page can be missing the version segment its API hangs off, and it is
         // the same address the chat is set to (see atRightAddress). The key stays the one
         // filed for the address as typed — that is where it is filed.
-        atRightAddress(ApiEndpoint(baseUrl, key, model)) { to -> sendVoiceTo(to, file) }
+        val endpoint = ApiEndpoint(baseUrl, key, model)
+        if (Voice.usesDeepSeek(baseUrl) || QwenCloud.chatBase(baseUrl) != null) sendVoiceTo(endpoint, file)
+        else atRightAddress(endpoint) { to -> sendVoiceTo(to, file) }
     }
 
     private suspend fun sendVoiceTo(to: ApiEndpoint, file: File): String {
-        val body = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("model", to.model.trim())
-            .addFormDataPart("file", file.name, file.asRequestBody(WAV))
-            .build()
-        val request = Request.Builder()
-            .url(Voice.url(to.baseUrl))
-            .header("Authorization", "Bearer ${to.apiKey}")
-            .post(body)
-            .build()
         return try {
+            val request = Voice.request(to, file)
             http.fetch(request) { response ->
                 val text = response.body.string()
                 if (!response.isSuccessful) {
                     throw ChatException(describe(response.code, text), response.code, wrongEndpoint = noSuchPath(response.code))
                 }
                 // A page where a transcription should be: the address, not the recording.
-                Voice.text(text) ?: throw ChatException("服务回的不是转写结果：${text.take(80)}", wrongEndpoint = true)
+                if (QwenCloud.chatBase(to.baseUrl) != null) {
+                    QwenCloud.asrText(text, to.model.trim())
+                        ?: throw ChatException("千问未返回有效的转写结果，请检查模型或录音后重试。")
+                } else {
+                    Voice.text(text) ?: throw ChatException("服务回的不是转写结果：${text.take(80)}", wrongEndpoint = true)
+                }
             }
+        } catch (e: IllegalArgumentException) {
+            throw ChatException("语音转文字地址或配置无效，请检查「发语音」设置。")
         } catch (e: IOException) {
             throw ChatException(
                 when (e) {
@@ -143,9 +184,5 @@ class Transcriber(http: OkHttpClient, private val secrets: SecretStore) {
         }
         val detail = body.trim().take(160)
         return if (detail.isEmpty()) hint else "$hint\n$detail"
-    }
-
-    private companion object {
-        val WAV = "audio/wav".toMediaType()
     }
 }

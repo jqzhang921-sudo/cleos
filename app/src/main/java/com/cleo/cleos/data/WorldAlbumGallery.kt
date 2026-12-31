@@ -23,6 +23,11 @@ class WorldAlbumGallery(context: Context, private val db: AppDatabase, private v
     private val mutex = Mutex()
     private val mutable = MutableStateFlow(runCatching { json.decodeFromString<AlbumGalleryState>(disk.readFully().decodeToString()) }.getOrDefault(AlbumGalleryState()))
     val state = mutable.asStateFlow()
+
+    internal data class ChatPhoto(val link: AlbumGalleryLink, val source: PhonePhoto) {
+        val date = if (source.taken > 0) source.taken else source.modified * 1000
+        val caption get() = "来自已关联的手机图集「${link.album.name.take(80)}」"
+    }
     private suspend fun save(change: (AlbumGalleryState) -> AlbumGalleryState) = mutex.withLock {
         val next = change(mutable.value)
         withContext(Dispatchers.IO + NonCancellable) {
@@ -86,10 +91,33 @@ class WorldAlbumGallery(context: Context, private val db: AppDatabase, private v
             PhonePhoto(origin.album, parts[1].toLong(), parts[2].toLong(), parts[3].toLong(), 0) }.getOrNull() ?: return false
         return AlbumGalleryRules.accepts(link, source, media.access()) && runCatching { media.present(source) }.getOrDefault(false)
     }
+
+    private suspend fun activeLink(ta: CompanionEntity): AlbumGalleryLink? {
+        if (db.companions().get(ta.id)?.createdAt != ta.createdAt) return null
+        return pauseChangedAccess(ta)?.takeIf { it.active && it.access != GalleryAccess.None && it.access == media.access() }
+    }
+
+    internal suspend fun chatPhotos(ta: CompanionEntity): List<ChatPhoto> {
+        val link = activeLink(ta) ?: return emptyList()
+        val photos = try { media.photos(link.album) }
+        catch (_: SecurityException) { pauseChangedAccess(ta); return emptyList() }
+        val access = media.access()
+        if (pauseChangedAccess(ta) != link) return emptyList()
+        return photos.asSequence().filter { AlbumGalleryRules.accepts(link, it, access) }
+            .map { ChatPhoto(link, it) }.sortedByDescending { it.date }.take(10).toList()
+    }
+
+    internal suspend fun chatPhotoAllowed(ta: CompanionEntity, photo: ChatPhoto): Boolean =
+        permitted(ta, photo.link, photo.source) && activeLink(ta) == photo.link
+
+    internal suspend fun chatPixels(ta: CompanionEntity, photo: ChatPhoto, images: ImageStore): String? {
+        if (!chatPhotoAllowed(ta, photo)) return null
+        val pixels = images.dataUrl(media.uri(photo.source), 960)
+        return pixels.takeIf { chatPhotoAllowed(ta, photo) }
+    }
+
     suspend fun candidates(ta: CompanionEntity): List<AlbumCandidate> {
-        if (db.companions().get(ta.id)?.createdAt != ta.createdAt) return emptyList()
-        val link = pauseChangedAccess(ta) ?: return emptyList()
-        if (!link.active || link.access != media.access() || media.access() == GalleryAccess.None) return emptyList()
+        val link = activeLink(ta) ?: return emptyList()
         val saved = db.worldAlbum().photos(ta.id)
         if (saved.size >= WorldAlbumData.MAX_PHOTOS) return emptyList()
         val already = state.value.imports.filter { it.owner == ta.id && it.ownerCreatedAt == ta.createdAt &&

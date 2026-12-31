@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.home
 
+import androidx.compose.ui.geometry.Rect
 import com.cleo.cleos.ui.common.avatarLetter
 import com.cleo.cleos.ui.common.initial
 import org.junit.Assert.assertEquals
@@ -38,6 +39,21 @@ class HomeMathTest {
         val (x, y) = CropMath.clamp(1000f, 50f, w, h, d, 0.8f)
         assertEquals((w * 0.8f - d) / 2, x, 1e-3f)
         assertEquals("no room to move along the side that fills the circle", 0f, y, 1e-3f)
+    }
+
+    @Test
+    fun aPortraitPhotoCanBeDraggedToEitherEndOfAWideFrame() {
+        val scale = CropMath.coverScale(800, 1400, 640f, 400f)
+        val (x, y) = CropMath.clamp(100f, -1000f, 800, 1400, 640f, scale, 400f)
+        assertEquals(0f, x, 1e-3f)
+        assertEquals(-360f, y, 1e-3f)
+        assertEquals(Rect(0f, 900f, 800f, 1400f), CropMath.sourceRect(800, 1400, 640f, 400f, scale, x, y))
+    }
+
+    @Test
+    fun zoomingKeepsTheWideFrameRatioAndChangesTheSourceRegion() {
+        val crop = CropMath.sourceRect(800, 1400, 640f, 400f, 1.6f, 80f, 0f)
+        assertEquals(Rect(150f, 575f, 550f, 825f), crop)
     }
 
     @Test

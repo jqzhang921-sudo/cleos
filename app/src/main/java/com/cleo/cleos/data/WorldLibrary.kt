@@ -35,7 +35,7 @@ class WorldLibrary(
     private val jobs = ConcurrentHashMap<Long, Active>()
     @Volatile private var paused = false
     @Volatile private var generation = java.util.UUID.randomUUID().mostSignificantBits
-    private val outsideChanges = Mutex()
+    private val articleChanges = Mutex()
     private val removing = MutableStateFlow<Set<Long>>(emptySet())
     val removingOutside = removing.asStateFlow()
     fun revision(): Long = generation
@@ -209,7 +209,7 @@ class WorldLibrary(
     suspend fun stopAll() {
         val running = synchronized(jobs) { paused = true; generation++; jobs.values.map { it.job } }
         running.forEach { it.cancel() }; running.forEach { it.join() }
-        outsideChanges.withLock { }
+        articleChanges.withLock { }
     }
     fun resume() { paused = false }
     /** Avoid background network use when no reading can start. Fetching itself never consumes quota. */
@@ -227,6 +227,28 @@ class WorldLibrary(
         db.world().deleteArticle(articleId, taId)
         files.forEach { discardFile(it) }
     }
+
+    suspend fun deleteShelfBook(owner: Long, createdAt: Long, revision: Long, expected: WorldBookVolumes.Book) = articleChanges.withLock {
+        val ids = expected.parts.map { it.id }
+        val reading = synchronized(jobs) {
+            check(!paused && generation == revision)
+            removing.update { it + owner }
+            jobs[owner]?.takeIf { it.space == "study" && (it.articleId == null || it.articleId in ids) }?.job
+        }
+        try {
+            check(db.companions().get(owner)?.createdAt == createdAt)
+            reading?.cancelAndJoin()
+            db.withTransaction {
+                check(!paused && generation == revision && db.companions().get(owner)?.createdAt == createdAt)
+                val current = WorldShelfSummary.from(owner, db.world().articles(owner)).books.firstOrNull { it.id == expected.id }
+                check(current?.parts?.map { it.id to it.fingerprint } == expected.parts.map { it.id to it.fingerprint })
+                check(db.world().deleteStudy(ids, owner) == ids.size)
+            }
+        } finally {
+            synchronized(jobs) { removing.update { it - owner } }
+        }
+    }
+
     suspend fun deleteNote(taId: Long, id: Long) { db.world().deleteNote(id, taId) }
     private suspend fun outsideRemoval(ta: Long, createdAt: Long, revision: Long, ids: List<Long>): WorldOutsideSelection.Removal {
         check(!paused && generation == revision && db.companions().get(ta)?.createdAt == createdAt) { "世界或角色已变化，请重新打开窗外" }
@@ -236,7 +258,7 @@ class WorldLibrary(
         outsideRemoval(ta, createdAt, revision, ids.toList())
     }
     /** One confirmed snapshot, one transaction. Restores drain this operation before replacing files. */
-    suspend fun removeOutside(expected: WorldOutsideSelection.Removal): Int = outsideChanges.withLock {
+    suspend fun removeOutside(expected: WorldOutsideSelection.Removal): Int = articleChanges.withLock {
         val ta = expected.owner
         db.withTransaction {
             check(expected.matches(outsideRemoval(ta, expected.createdAt, expected.revision, expected.ids))) { "见闻或关联笔记已变化，尚未删除，请重新确认" }

@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.focus
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.Intent
@@ -59,7 +60,7 @@ internal fun FocusReminderSettings() {
             Text("结束通知频道：$channel", color = palette.contentSecondary, fontSize = 13.sp)
             Text("后台受限：${if (restricted) "是" else "否"} · 电池优化：${if (unrestricted) "已豁免" else "未豁免"}", color = palette.contentSecondary, fontSize = 13.sp)
             Text("省电模式：${if (powerSave) "已开启" else "未开启"} · 勿扰：$dnd", color = palette.contentSecondary, fontSize = 13.sp)
-            Text("计时通知平时保持安静；到时提醒由系统通知设置控制。允许通知不一定会弹横幅，还可以检查锁屏、横幅和电池管理。", color = palette.contentSecondary, fontSize = 12.sp)
+            ExpandableHint("计时通知平时保持安静；到时提醒由系统通知设置控制。允许通知不一定会弹横幅，还可以检查锁屏、横幅和电池管理。", color = palette.contentSecondary, fontSize = 12.sp)
             TextButton(onClick = { open(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).putExtra(Settings.EXTRA_CHANNEL_ID, FocusAlerts.DONE)) }) { Text("检查结束通知") }
             TextButton(onClick = { open(FocusAlerts.permissionIntent(context)) }) { Text("检查闹钟和提醒") }
             TextButton(onClick = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) }) { Text("检查应用电池与后台设置") }

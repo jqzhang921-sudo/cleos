@@ -19,16 +19,25 @@ import java.nio.charset.CodingErrorAction
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 
-data class WorldDocument(val title: String, val source: String, val content: String, val detail: String)
+data class WorldDocument(val title: String, val source: String, val content: String, val detail: String, val fileName: String = title)
 
-/** Local text extraction only. The original URI, PDF images and EPUB assets never go to a model. */
+/** Library imports remain text-only. Private chat can request page previews before the temporary file closes. */
 object WorldDocumentImport {
     const val MAX_BYTES = 20 * 1024 * 1024
     private const val MAX_EXPANDED = 32 * 1024 * 1024
+    private val math = Regex("""(?:lim|sin|cos|tan|ln)\b|[a-zA-Z0-9)]\s*[=^±]""")
     private const val MAX_PAGES = 1_500
     val mimeTypes = arrayOf("application/pdf", "application/epub+zip", "text/plain", "text/markdown", "application/octet-stream")
+    val chatMimeTypes = mimeTypes + arrayOf("text/csv", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
-    suspend fun read(context: Context, uri: Uri, progress: (String) -> Unit = {}): WorldDocument = withContext(Dispatchers.IO) {
+    suspend fun read(context: Context, uri: Uri, progress: (String) -> Unit = {}): WorldDocument =
+        readLocal(context, uri, null, progress)
+
+    internal suspend fun readForChat(context: Context, uri: Uri, pages: suspend (File, List<Int>) -> Unit) =
+        readLocal(context, uri, pages) {}
+
+    private suspend fun readLocal(context: Context, uri: Uri, preview: (suspend (File, List<Int>) -> Unit)?,
+        progress: (String) -> Unit): WorldDocument = withContext(Dispatchers.IO) {
         val task = currentCoroutineContext()
         var name = uri.lastPathSegment?.take(240)?.ifBlank { "读物" } ?: "读物"
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
@@ -54,15 +63,25 @@ object WorldDocumentImport {
             progress("正在读取文件…")
             val head = file.inputStream().use { input -> val bytes = ByteArray(8); val n = input.read(bytes); if (n > 0) bytes.copyOf(n) else byteArrayOf() }
             when {
-                head.toString(Charsets.ISO_8859_1).startsWith("%PDF-") -> pdf(context, file, name, { task.ensureActive() }, progress)
-                head.size >= 2 && head[0] == 0x50.toByte() && head[1] == 0x4b.toByte() -> epub(file, name) { task.ensureActive() }
-                name.substringAfterLast('.', "").lowercase() in setOf("txt", "md", "text") || context.contentResolver.getType(uri)?.startsWith("text/") == true -> text(file.readBytes(), name)
-                else -> error("请选择 PDF、EPUB、TXT 或 Markdown 文件")
-            }.also { task.ensureActive() }
+                head.toString(Charsets.ISO_8859_1).startsWith("%PDF-") -> {
+                    val visual = if (preview != null) mutableListOf<Int>() else null
+                    val result = pdf(context, file, name, { task.ensureActive() }, progress, visual)
+                    if (!visual.isNullOrEmpty() && result.content.length <= MessageDocument.MAX_CHARS) {
+                        preview?.invoke(file, visual)
+                    }
+                    result
+                }
+                head.size >= 2 && head[0] == 0x50.toByte() && head[1] == 0x4b.toByte() -> {
+                    if (name.endsWith(".docx", ignoreCase = true)) docx(file, name) { task.ensureActive() }
+                    else epub(file, name) { task.ensureActive() }
+                }
+                name.substringAfterLast('.', "").lowercase() in setOf("txt", "md", "text", "csv") || context.contentResolver.getType(uri)?.startsWith("text/") == true -> text(file.readBytes(), name)
+                else -> error("请选择 PDF、DOCX、EPUB、TXT、Markdown 或 CSV 文件")
+            }.copy(fileName = name).also { task.ensureActive() }
         } finally { file.delete() }
     }
 
-    private fun pdf(context: Context, file: File, name: String, check: () -> Unit, progress: (String) -> Unit): WorldDocument {
+    private fun pdf(context: Context, file: File, name: String, check: () -> Unit, progress: (String) -> Unit, visual: MutableList<Int>?): WorldDocument {
         PDFBoxResourceLoader.init(context.applicationContext)
         try {
             val memory = MemoryUsageSetting.setupTempFileOnly(64L * 1024 * 1024).setTempDir(context.cacheDir)
@@ -86,13 +105,18 @@ object WorldDocumentImport {
                     }
                     override fun endPage(page: PDPage) {
                         super.endPage(page)
-                        if (out.substring(pageStart).isBlank()) empty++
+                        val text = out.substring(pageStart)
+                        if (text.isBlank()) empty++
+                        if (visual != null && (text.isBlank() || text.any { it in '\uE000'..'\uF8FF' || it in '∀'..'⋿' } ||
+                                math.containsMatchIn(text) || page.resources?.let { r ->
+                                    r.xObjectNames.any { r.isImageXObject(it) }
+                                } == true)) visual += currentPageNo
                     }
                 }
                 stripper.sortByPosition = true
                 stripper.writeText(doc, out)
                 for (skipped in lastPage + 1..pages) { marker(skipped); empty++ }
-                require(empty < pages) { "没有提取到可读文字。这可能是扫描版 PDF，暂不支持 OCR；可以换用文字版 PDF、EPUB 或 TXT" }
+                require(empty < pages || !visual.isNullOrEmpty()) { "没有提取到可读文字。这可能是扫描版 PDF，暂不支持 OCR；可以换用文字版 PDF、EPUB 或 TXT" }
                 val body = WorldReading.normalize(out.toString())
                 return WorldDocument(doc.documentInformation.title?.trim()?.takeIf { it.isNotBlank() }?.take(120) ?: title(name),
                     source("PDF 提取文字 · $pages 页" + if (empty > 0) "（$empty 页无文字）" else "", name, doc.documentInformation.author), body,
@@ -115,7 +139,50 @@ object WorldDocumentImport {
         val body = WorldReading.normalize(raw)
         require(body.isNotBlank() && '\u0000' !in body) { "文件里没有可读正文，请选择文字文件" }
         require(body.length <= WorldReading.MAX_TEXT) { "文字超过 50 万个字符，请先拆分后导入；本次没有截断或保存" }
-        return WorldDocument(title(name), source("TXT / Markdown", name, null), body, "${body.length} 字符 · 纯文字")
+        return WorldDocument(title(name), source(if (name.endsWith(".csv", true)) "CSV" else "TXT / Markdown", name, null),
+            body, "${body.length} 字符 · 纯文字", fileName = name)
+    }
+
+    internal fun docx(file: File, name: String, check: () -> Unit = {}): WorldDocument = ZipFile(file).use { zip ->
+        val entry = zip.getEntry("word/document.xml") ?: error("这份 DOCX 缺少正文")
+        val limit = 8 * 1024 * 1024
+        require(entry.size in 1..limit.toLong()) { "DOCX 正文结构过大，请先拆分" }
+        val bytes = zip.getInputStream(entry).use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                check()
+                val count = input.read(buffer)
+                if (count < 0) break
+                require(output.size() + count <= limit) { "DOCX 正文结构过大，请先拆分" }
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
+        }
+        val doc = xml(bytes)
+        val out = LimitedText(check)
+        val ns = doc.documentElement.namespaceURI
+        require(ns == "http://schemas.openxmlformats.org/wordprocessingml/2006/main" ||
+            ns == "http://purl.oclc.org/ooxml/wordprocessingml/main") { "这份 DOCX 的格式暂不支持" }
+        val paragraphs = doc.getElementsByTagNameNS(ns, "p")
+        for (i in 0 until paragraphs.length) {
+            check()
+            val p = paragraphs.item(i) as Element
+            if (p.getElementsByTagNameNS(ns, "p").length > 0) continue
+            val runs = p.getElementsByTagNameNS(ns, "*")
+            for (j in 0 until runs.length) {
+                val run = runs.item(j)
+                when (run.localName) {
+                    "t" -> out.append(run.textContent)
+                    "tab" -> out.append('\t')
+                    "br", "cr" -> out.append('\n')
+                }
+            }
+            out.append('\n')
+        }
+        val body = WorldReading.normalize(out.toString())
+        require(body.isNotBlank()) { "这份 DOCX 没有可提取的正文" }
+        WorldDocument(title(name), source("DOCX 提取文字", name, null), body, "${body.length} 字符 · 正文文字")
     }
 
     /** EPUB spine determines reading order, never ZIP order. Nothing is extracted to disk. */

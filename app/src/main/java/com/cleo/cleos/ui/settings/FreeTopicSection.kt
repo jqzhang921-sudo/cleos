@@ -1,6 +1,6 @@
 package com.cleo.cleos.ui.settings
 
-import android.app.TimePickerDialog
+import com.cleo.cleos.ui.common.ExpandableHint
 import android.app.NotificationManager
 import android.content.Intent
 import android.net.Uri
@@ -48,6 +48,7 @@ internal fun FreeTopicSection(vm: SettingsViewModel) {
         ExplainedSwitch("想找你聊", "不必先约好，TA 也可以自己想聊什么",
             "默认关闭。开启后，TA 会偶尔看看最近的聊天和记忆，自行决定聊什么，也可以保持安静。与原来的提醒和「还有句话」分别设置。", vm.freeTopicEnabled) { vm.setFreeTopic(it) }
         if (vm.freeTopicEnabled) {
+            ExpandableHint("TA 也可以只写自己的日记，或安静地什么都不做。开启写日记后，有新聊天且今天还没写过时可以自主记录。开启朋友圈互动、自己逛逛和自己发动态后，也可另行构思文字动态，会多请求一次模型，与逛逛共用每天一条的上限。", color = color, fontSize = 12.sp, lineHeight = 18.sp)
             Text("想找你聊的频率", color = LocalGlassPalette.current.content, fontSize = 14.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FreeTopicRules.LEVELS.forEach { level ->
@@ -55,20 +56,24 @@ internal fun FreeTopicSection(vm: SettingsViewModel) {
                 }
             }
             val level = FreeTopicRules.level(vm.freeTopicLevel)
-            Text("TA 可在 ${FreeTopicRules.intervalText(level)}范围内决定下次何时再看看；没有安排时按这个范围自动等待。这是考虑主动联系你的机会，不保证每次发消息；开启主动来电后，也可能选择来电。每天最多 ${level.dailyMax} 次考虑机会，每次会请求模型，用工具时可能请求多轮；选择安静也会消耗 token。", color = color, fontSize = 12.sp, lineHeight = 18.sp)
+            if (level.id == FreeTopicRules.CLINGY) {
+                Text("TA 可以隔 3 分钟接着聊，也可以等上 4 小时。没安排时，隔 3～10 分钟再考虑。每天最多 ${level.dailyMax} 次，不发消息也可能消耗 token。后台唤醒可能延迟。",
+                    color = color, fontSize = 12.sp, lineHeight = 18.sp)
+                ExplainedSwitch("没回复时也能主动聊", "允许 TA 在你没回复时继续分享",
+                    "与上方同名开关同步，也影响其他主动消息。关闭时，连续两次主动消息没收到回复就先等你。免打扰和每日上限始终有效。",
+                    vm.proactiveWithoutReply) { vm.chooseProactiveWithoutReply(it) }
+            } else ExpandableHint("TA 可在 ${FreeTopicRules.intervalText(level)}范围内决定下次何时再看看；没有安排时按这个范围自动等待。这是考虑主动联系你的机会，不保证每次发消息；开启主动来电后，也可能选择来电。每天最多 ${level.dailyMax} 次考虑机会，每次会请求模型，用工具时可能请求多轮；选择安静也会消耗 token。", color = color, fontSize = 12.sp, lineHeight = 18.sp)
             ExplainedSwitch("想找你聊免打扰", "这段时间不主动开启新话题",
                 "只影响想找你聊，原来约好的提醒和「还有句话」仍按各自设置。起止时间相同表示全天免打扰。", vm.freeTopicQuietOn) { vm.setFreeTopicQuiet(it) }
             if (vm.freeTopicQuietOn) {
                 Row {
                     listOf(true, false).forEach { start ->
                         val value = if (start) vm.freeTopicQuietStart else vm.freeTopicQuietEnd
-                        TextButton(onClick = {
-                            TimePickerDialog(context, { _, hour, minute -> vm.setFreeTopicTime(start, hour * 60 + minute) }, value / 60, value % 60, true).show()
-                        }) { Text((if (start) "开始 " else "结束 ") + FreeTopicRules.time(value)) }
+                        QuietTimeButton(start, value) { vm.setFreeTopicTime(start, it) }
                     }
                 }
             }
-            Text("首次聊天后生效。开始输入会取消旧安排，聊完重新安排，至少留 15 分钟空闲；连续两轮主动消息没收到回复就先停下来。后台执行时间会受手机省电影响，开启和改档后会重新等待下一次机会。", color = color, fontSize = 12.sp, lineHeight = 18.sp)
+            ExpandableHint("首次聊天后生效。开始输入会取消旧安排，聊完重新安排，至少留 ${level.idleMs / 60_000} 分钟空闲。后台执行时间会受手机省电影响，开启和改档后会重新等待下一次机会。", color = color, fontSize = 12.sp, lineHeight = 18.sp)
         }
     }
     if (vm.freeTopicEnabled) {
@@ -79,7 +84,7 @@ internal fun FreeTopicSection(vm: SettingsViewModel) {
                 ExplainedSwitch("持续横幅与锁屏来电页", "来电提醒多停留一会儿（所有 TA 共用）", null, settings.persistentIncomingAlerts) { on ->
                     c.appScope.launch { c.settings.update { it.copy(persistentIncomingAlerts=on) } }
                 }
-                Text("开启后，使用手机时请求持续来电横幅，锁屏时可显示来电页；接听后才打开话筒。需要手机允许通知及横幅，实际停留由系统决定。来电最多等候 60 秒。",
+                ExpandableHint("开启后，使用手机时请求持续来电横幅，锁屏时可显示来电页；接听后才打开话筒。需要手机允许通知及横幅，实际停留由系统决定。来电最多等候 60 秒。",
                     color=color,fontSize=12.sp,lineHeight=18.sp)
                 IncomingRingtoneSetting()
                 if(settings.persistentIncomingAlerts && Build.VERSION.SDK_INT>=34 && !fullScreenAllowed) {

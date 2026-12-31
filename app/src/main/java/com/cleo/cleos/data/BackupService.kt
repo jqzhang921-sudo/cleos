@@ -43,6 +43,8 @@ data class BackupSettings(
     val feedRssUrl: String = "",
     val feedNewsSources: String = "",
     val feedCover: String? = null,
+    val feedBackground: String? = null,
+    val feedShade: Int = 60,
     val feedBio: String = "",
     val apiBaseUrl: String,
     val apiModel: String,
@@ -72,18 +74,27 @@ data class BackupSettings(
     val aiAvatarEmoji: String? = null,
     val chatAvatars: Boolean = true,
     val avatarEachMessage: Boolean = false,
+    val squareChatAvatars: Boolean = false,
+    val stickerSizeDp: Int = 120,
+    val inspirationEnabled: Boolean = true,
+    val chatRemarks: Map<String, String> = emptyMap(),
     val myBubble: Int? = null,
     val myBubbleTheme: String = "glass",
     val bubblePaddingX: Int = 10,
     val bubblePaddingY: Int = 6,
+    val toolLimitEnabled: Boolean = true,
+    val toolRounds: Int = 10,
+    val plainReplies: Boolean = false,
     val messageSpacing: Int = BubbleSpacing.DEFAULT,
     val bubblePresets: List<BubblePreset> = emptyList(),
     val bubbleDecoration: BubbleDecoration = BubbleDecoration(),
     val bubbleBackgrounds: Map<String, BubbleBackground> = emptyMap(),
     val taBubbleThemes: Map<String, String> = emptyMap(),
+    val playlists: Map<String, List<SharedSong>> = emptyMap(),
     val knownSince: Long? = null,
     /** Absent from backups made before these could be set: the defaults then. */
     val letterReply: String? = null,
+    val holidayLetters: Map<String, HolidayPlan> = emptyMap(),
     val letterEveryDays: Int = 5,
     val defaultEnvelopeTheme: String = "ink-white",
     val customEnvelopeThemes: List<EnvelopeSnapshot> = emptyList(),
@@ -103,8 +114,13 @@ data class BackupSettings(
     val expandVoiceText: Boolean = false,
     val showThought: Boolean = true,
     val showTokenUsage: Boolean = false,
+    val hideChatModelName: Boolean = false,
+    val enterToSend: Boolean = false,
+    val deepSeekWebSearch: Boolean = false,
+    val messageTranslationLanguage: String = MessageTranslationRules.DEFAULT_LANGUAGE,
     val messageRichText: Boolean = true,
     val messageColors: Boolean = false,
+    val answerExplanationModels: Set<String> = emptySet(),
 )
 
 /** The backup format: one zip, `backup.json` plus the pictures under `images/`. */
@@ -156,11 +172,15 @@ data class BackupFile(
     val worldAlbumLooks: List<com.cleo.cleos.data.db.WorldAlbumLookEntity> = emptyList(),
     val chatVersions: List<com.cleo.cleos.data.db.ChatVersionEntity> = emptyList(),
     val chatVersionMessages: List<com.cleo.cleos.data.db.ChatVersionMessageEntity> = emptyList(),
+    val savingsAccounts: List<com.cleo.cleos.data.db.SavingsAccountEntity> = emptyList(),
+    val savingsEntries: List<com.cleo.cleos.data.db.SavingsEntryEntity> = emptyList(),
+    val walletGifts: List<com.cleo.cleos.data.db.WalletGiftEntity> = emptyList(),
+    val walletReceiptNotes: List<com.cleo.cleos.data.db.WalletReceiptNote> = emptyList(),
 ) {
     companion object {
         const val FORMAT = "cleos-backup"
         // Older readers must not re-activate former members or drop shared conversations.
-        const val VERSION = 36
+        const val VERSION = 40
     }
 }
 
@@ -193,6 +213,7 @@ data class BackupSummary(
     val worldPictureLooks: Int = 0,
     val worldAlbumPhotos: Int = 0,
     val worldAlbumLooks: Int = 0,
+    val savingsEntries: Int = 0,
     val worldJourneyTopics: Int = 0,
     val worldSerials: Int = 0,
 ) {
@@ -217,6 +238,7 @@ data class BackupSummary(
             (if (worldPictures > 0) "、$worldPictures 张窗外配图" else "") +
             (if (worldAlbumPhotos > 0) "、$worldAlbumPhotos 张私人相册照片" else "") +
             (if (worldAlbumLooks > 0) "、$worldAlbumLooks 条相册感想" else "") +
+            (if (savingsEntries > 0) "、$savingsEntries 笔共同存钱记录" else "") +
             (if (worldPictureLooks > 0) "、$worldPictureLooks 条看图记录" else "") +
             (if (missingGroupDraftImages > 0) "；有 $missingGroupDraftImages 张未发送的群草稿图缺失，请重新选择" else "") +
             (if (missingGroupDraftVoices > 0) "；有 $missingGroupDraftVoices 段群语音草稿文件缺失，已有转写保留为文字草稿，没有转写的请重新录制" else "")
@@ -297,16 +319,28 @@ class BackupService(
         summary
     }
 
-    private suspend fun write(raw: OutputStream, includeVersions: Boolean = true): BackupSummary {
+    private suspend fun write(raw: OutputStream, includeVersions: Boolean = true, recoveryFiles: File? = null): BackupSummary {
         val s = settings.current()
         val companions = db.companions().all()
         MessageStyle.validateBackup(companions)
         val lead = companions.firstOrNull()
         val data = db.withTransaction {
             val versions = if (includeVersions) db.chatVersions().allVersions() else emptyList()
+            val savingsAccounts = db.savings().allAccounts()
+            val savingsEntries = db.savings().allEntries()
+            val gifts = db.wallet().allGifts()
+            val receipts = db.wallet().allNotes()
             BackupFile(
             format = BackupFile.FORMAT,
-            version = if (versions.isEmpty()) 35 else BackupFile.VERSION,
+            version = when {
+                savingsAccounts.any { it.coverImage != null } -> BackupFile.VERSION
+                savingsAccounts.any { it.personal } || db.messages().hasWalletApplications(WalletCard.personalLabels) -> 39
+                gifts.isNotEmpty() || receipts.isNotEmpty() || savingsEntries.any { it.correctsId != null } ||
+                    savingsAccounts.filter { it.closedAt == null }.groupBy { it.companionId }.values.any { it.size > 1 } -> 38
+                savingsAccounts.isNotEmpty() -> 37
+                versions.isNotEmpty() -> 36
+                else -> 35
+            },
             exportedAt = System.currentTimeMillis(),
             settings = BackupSettings(
                 apiBaseUrl = lead?.apiBaseUrl ?: ApiPresets.DeepSeek.baseUrl,
@@ -318,6 +352,8 @@ class BackupService(
                 feedRssUrl = s.feedRssUrl,
                 feedNewsSources = s.feedNewsSources,
                 feedCover = s.feedCover,
+                feedBackground = s.feedBackground,
+                feedShade = s.feedShade,
                 feedBio = s.feedBio,
                 persona = lead?.persona.orEmpty(),
                 historySize = s.historySize,
@@ -339,16 +375,25 @@ class BackupService(
                 aiAvatarEmoji = lead?.avatarEmoji,
                 chatAvatars = s.chatAvatars,
                 avatarEachMessage = s.avatarEachMessage,
+                squareChatAvatars = s.squareChatAvatars,
+                stickerSizeDp = s.stickerSizeDp,
+                inspirationEnabled = s.inspirationEnabled,
+                chatRemarks = ChatNames.forBackup(s.chatRemarks, companions),
                 myBubble = s.myBubble,
                 myBubbleTheme = s.myBubbleTheme,
                 bubblePaddingX = s.bubblePaddingX,
                 bubblePaddingY = s.bubblePaddingY,
+                toolLimitEnabled = s.toolLimitEnabled,
+                toolRounds = s.toolRounds,
+                plainReplies = s.plainReplies,
                 messageSpacing = s.messageSpacing,
                 bubblePresets = s.bubblePresets,
                 bubbleDecoration = s.bubbleDecoration,
                 bubbleBackgrounds = s.bubbleBackgrounds,
                 taBubbleThemes = s.taBubbleThemes,
+                playlists = s.playlists,
                 letterReply = s.letterReply.key,
+                holidayLetters = s.holidayLetters.filterKeys { key -> companions.any { ChatNames.key(it) == key } },
                 letterEveryDays = s.letterEveryDays,
                 defaultEnvelopeTheme = s.defaultEnvelopeTheme,
                 customEnvelopeThemes = s.customEnvelopeThemes,
@@ -367,12 +412,21 @@ class BackupService(
                 expandVoiceText = s.expandVoiceText,
                 showThought = s.showThought,
                 showTokenUsage = s.showTokenUsage,
+                hideChatModelName = s.hideChatModelName,
+                enterToSend = s.enterToSend,
+                deepSeekWebSearch = s.deepSeekWebSearch,
+                messageTranslationLanguage = s.messageTranslationLanguage,
                 messageRichText = s.messageRichText,
                 messageColors = s.messageColors,
+                answerExplanationModels = s.answerExplanationModels,
                 knownSince = lead?.knownSince,
             ),
             conversations = db.conversations().all(),
-            messages = db.messages().all(),
+            messages = db.messages().all().map { row ->
+                if (LongChatText.isStoredPreview(row.content)) {
+                    row.copy(content = requireNotNull(LongChatText.readOriginal(db.messages(), row.id)))
+                } else row
+            },
             diary = db.diary().all(),
             todos = db.todos().all(),
             focusSessions = db.focus().all().map { com.cleo.cleos.focus.FocusTimer.forBackup(it,
@@ -407,6 +461,10 @@ class BackupService(
             worldAlbumPhotos = db.worldAlbum().allPhotos(), worldAlbumLooks = db.worldAlbum().allLooks(),
             chatVersions = versions,
             chatVersionMessages = if (includeVersions) db.chatVersions().allMessages() else emptyList(),
+            savingsAccounts = savingsAccounts,
+            savingsEntries = savingsEntries,
+            walletGifts = gifts,
+            walletReceiptNotes = receipts,
         ) }
         val stickerFiles = data.stickers.map { it.file }.toSet()
         if (data.worldPictures.any { !images.validWorldPicture(images.file(it.file), it.width, it.height, it.sha256) }) throw BackupException("窗外配图文件缺失或损坏，请移除无法显示的配图后再备份")
@@ -415,10 +473,21 @@ class BackupService(
         WorldSerialData.validate(data.companions.map { it.id }.toSet(), data.worldSerials, data.worldSerialChapters, data.worldWritings)
         WorldJourneyTopics.validate(data.companions.map { it.id }.toSet(), data.worldJourneyTopics, data.worldJourneyItems, data.worldArticles)
         WorldAlbumData.validate(data.companions.map { it.id }.toSet(), data.worldAlbumPhotos, data.worldAlbumLooks, data.worldNotes, data.worldPictureLooks)
+        SavingsRules.validateBackup(data.companions.map { it.id }.toSet(), data.savingsAccounts, data.savingsEntries)
+        WalletCoins.validate(data.companions.map { it.id }.toSet(), data.walletGifts, data.walletReceiptNotes)
         if (data.worldAlbumPhotos.any { !images.validWorldPicture(images.file(it.file), it.width, it.height, it.sha256) }) throw BackupException("相册照片文件缺失或损坏，请整理后再备份")
-        val pictures = (data.worldAlbumPhotos.map { it.file } + data.worldPictures.map { it.file } + favoriteFiles + data.diary.flatMap { e -> DiaryBlocks.images(DiaryBlocks.decode(e.blocks)).map { it.file } } +
+        val cardCovers = data.savingsAccounts.mapNotNull { it.coverImage }.toSet()
+        if (cardCovers.any { !images.validWalletCover(images.file(it)) }) throw BackupException("卡面图片缺失或损坏，请重新设置卡面后再备份")
+        val stationery = Stationery.assets(s.customEnvelopeThemes, data.letters)
+        // Undo snapshots can borrow the exact missing content from a validated restore archive.
+        fun asset(name:String):File {
+            val local=images.file(name)
+            return if(recoveryFiles!=null && !local.exists() && name in stationery) File(recoveryFiles,name) else local
+        }
+        if (stationery.any { !Stationery.validAsset(asset(it)) }) throw BackupException("信件背景缺失或损坏")
+        val pictures = (stationery + cardCovers + data.worldAlbumPhotos.map { it.file } + data.worldPictures.map { it.file } + favoriteFiles + data.diary.flatMap { e -> DiaryBlocks.images(DiaryBlocks.decode(e.blocks)).map { it.file } } +
             data.feedPosts.flatMap { MessageImages.decode(it.images).map { picture -> picture.file } } +
-            data.messages.flatMap { m -> MessageImages.decode(m.images).map { it.file } } +
+            data.messages.flatMap { m -> MessageImages.decode(m.images).flatMap(MessageImage::localFiles) } +
             ChatVersions.media(data.chatVersionMessages.map { it.message }) +
             data.groupMessages.flatMap { m -> MessageImages.decode(m.images).map { it.file } } +
             data.groups.flatMap { g -> MessageImages.decode(g.draftImages).map { it.file } } +
@@ -428,7 +497,7 @@ class BackupService(
             data.groups.mapNotNull { g -> com.cleo.cleos.ai.GroupVoiceRules.draft(g.draftAudio, g.id)?.file } +
             companions.mapNotNull { it.avatar } + companions.mapNotNull { UserAvatars.filename(it.userAvatar) } + data.groupMembers.mapNotNull { it.avatar } + data.groupMessages.mapNotNull { it.speakerAvatar } +
             stickerFiles +
-            s.bubblePresets.flatMap { it.decoration.imageFiles() } + s.bubbleDecoration.components.mapNotNull { it.image } + listOfNotNull(s.wallpaper, s.feedCover, s.userAvatar, s.bubbleDecoration.faceImage, s.bubbleDecoration.starImage)).toSet()
+            s.bubblePresets.flatMap { it.assets() } + s.bubbleDecoration.components.mapNotNull { it.image } + listOfNotNull(s.wallpaper, s.feedCover, s.feedBackground, s.userAvatar, s.bubbleDecoration.faceImage, s.bubbleDecoration.starImage)).toSet()
 
         var written = 0
         var voices = 0
@@ -438,8 +507,12 @@ class BackupService(
             zip.write(json.encodeToString(data).toByteArray(Charsets.UTF_8))
             zip.closeEntry()
             for (name in pictures) {
-                val f = images.file(name)
-                if (!f.exists()) continue
+                val f = asset(name)
+                if(name in stationery && !f.exists()) throw BackupException("备份期间信件背景已变化")
+                if (!f.exists()) {
+                    if (name in cardCovers) throw BackupException("备份期间卡面已变化，请重新备份")
+                    continue
+                }
                 zip.putNextEntry(ZipEntry("images/$name"))
                 f.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
@@ -460,6 +533,7 @@ class BackupService(
             worldWishes = data.worldWishes.size,
             worldJourneyTopics = data.worldJourneyTopics.size,
             worldBookmarks = data.worldBookmarks.size, worldShelf = data.worldShelf.size, worldPictures = data.worldPictures.size, worldPictureLooks = data.worldPictureLooks.size, worldAlbumPhotos = data.worldAlbumPhotos.size, worldAlbumLooks = data.worldAlbumLooks.size,
+            savingsEntries = data.savingsEntries.size,
         )
     }
 
@@ -493,6 +567,9 @@ class BackupService(
                 com.cleo.cleos.ai.TaVoices.validateBackup(d.companions)
                 require(d.settings.customEnvelopeThemes.size <= EnvelopeThemes.MAX_CUSTOM && EnvelopeThemes.custom(d.settings.customEnvelopeThemes) == d.settings.customEnvelopeThemes) { "自定义信封主题无效" }
                 InstantLetterData.validate(d.letters, d.messages, d.conversations.associate { it.id to it.companionId })
+                require(d.messages.all { it.document == null || it.role == "user" && MessageDocument.decode(it.document) != null }) {
+                    "备份中的聊天文件内容无效"
+                }
                 com.cleo.cleos.ai.InstantLetterRules.validateReceipts(d.letterDispatches, d.letters, d.companions.map { it.id }.ifEmpty { listOf(1L) }.toSet())
                 MessageStyle.validateBackup(d.companions)
                 MemoryContext.validateBackup(d.memories, d.companions.map { it.id }.ifEmpty { listOf(Companions.FIRST) }.toSet())
@@ -508,6 +585,15 @@ class BackupService(
                 WorldPictureData.validate(d.worldArticles, d.worldPictures)
                 WorldPictureData.validateLooks(d.worldPictures, d.worldPictureLooks, d.worldNotes)
                 WorldAlbumData.validate(d.companions.map { it.id }.toSet(), d.worldAlbumPhotos, d.worldAlbumLooks, d.worldNotes, d.worldPictureLooks)
+                SavingsRules.validateBackup(d.companions.map { it.id }.toSet(), d.savingsAccounts, d.savingsEntries)
+                require(Stationery.assets(d.settings.customEnvelopeThemes,d.letters).all { Stationery.validAsset(File(staging,it)) && (!images.file(it).exists() || Stationery.validAsset(images.file(it))) }) { "信件背景缺失或损坏" }
+                val covers = d.savingsAccounts.mapNotNull { it.coverImage }
+                require(covers.all { images.validWalletCover(File(staging, it)) }) { "备份缺少卡面图片，或图片损坏" }
+                require(covers.all {
+                    val local = images.file(it)
+                    !local.exists() || WorldPictureData.digest(local) == WorldPictureData.digest(File(staging, it))
+                }) { "同名卡面图片内容不一致，原资料保留" }
+                WalletCoins.validate(d.companions.map { it.id }.toSet(), d.walletGifts, d.walletReceiptNotes)
                 require(d.worldAlbumPhotos.all { images.validWorldPicture(File(staging, it.file), it.width, it.height, it.sha256) }) { "相册照片缺失、损坏或尺寸不一致" }
                 require(d.worldAlbumPhotos.all { !images.file(it.file).exists() || WorldPictureData.digest(images.file(it.file)) == it.sha256 }) { "同名相册照片内容不一致，原资料保留" }
                 require(d.worldPictures.all { images.validWorldPicture(File(staging, it.file), it.width, it.height, it.sha256) }) { "备份缺少窗外配图文件，或图片尺寸及内容不一致" }
@@ -523,7 +609,7 @@ class BackupService(
             if (takeSnapshot) {
                 snapshot.parentFile?.mkdirs()
                 val tmp = File(snapshot.path + ".tmp")
-                tmp.outputStream().use { write(it) }
+                tmp.outputStream().use { write(it, recoveryFiles = staging) }
                 tmp.renameTo(snapshot)
             }
 
@@ -579,6 +665,7 @@ class BackupService(
                 db.world().clearPictures()
                 db.world().clearPictureLooks()
                 db.worldAlbum().clearLooks(); db.worldAlbum().clearPhotos()
+                db.savings().clear()
                 db.incomingCalls().clear()
                 db.groups().clear()
                 db.later().clear()
@@ -648,6 +735,10 @@ class BackupService(
                 db.world().restorePictures(d.worldPictures)
                 db.world().restorePictureLooks(d.worldPictureLooks)
                 db.worldAlbum().restorePhotos(d.worldAlbumPhotos); db.worldAlbum().restoreLooks(d.worldAlbumLooks)
+                db.savings().restoreAccounts(d.savingsAccounts)
+                db.savings().restoreEntries(d.savingsEntries)
+                db.wallet().restoreGifts(d.walletGifts)
+                db.wallet().restoreNotes(d.walletReceiptNotes)
             }
             // A backup from before each voice service had its own place says "api" for all of them.
             val (speechEngine, speechVoices) = Speech.migrate(bs.speechEngine, bs.speechBaseUrl, bs.speechVoice, bs.speechVoices)
@@ -657,9 +748,12 @@ class BackupService(
                     feedInterests = bs.feedInterests,
                     feedRssUrl = bs.feedRssUrl,
                     feedNewsSources = bs.feedNewsSources,
+                    feedBackground = UserAvatars.restored(bs.feedBackground) { images.file(it).exists() },
+                    feedShade = bs.feedShade.coerceIn(0, 95),
                     feedCover = bs.feedCover?.takeIf { images.file(it).exists() },
                     feedBio = bs.feedBio.take(120),
                     historySize = bs.historySize,
+                    wallpaperSound = false,
                     wallpaper = bs.wallpaper?.takeIf { name -> images.file(name).exists() },
                     glassMode = runCatching { GlassMode.valueOf(bs.glassMode) }.getOrDefault(GlassMode.Auto),
                     glassAutoTint = bs.glassAutoTint,
@@ -676,16 +770,25 @@ class BackupService(
                     userAvatar = picture(bs.userAvatar),
                     chatAvatars = bs.chatAvatars,
                     avatarEachMessage = bs.avatarEachMessage,
+                    squareChatAvatars = bs.squareChatAvatars,
+                    stickerSizeDp = bs.stickerSizeDp.coerceIn(48, 160),
+                    inspirationEnabled = bs.inspirationEnabled,
+                    chatRemarks = ChatNames.forBackup(bs.chatRemarks, companions),
                     myBubble = bs.myBubble,
                     myBubbleTheme = bs.myBubbleTheme,
                     bubblePaddingX = bs.bubblePaddingX.coerceIn(6, 24),
                     bubblePaddingY = bs.bubblePaddingY.coerceIn(4, 16),
+                    toolLimitEnabled = bs.toolLimitEnabled,
+                    toolRounds = bs.toolRounds.coerceIn(1, 50),
+                    plainReplies = bs.plainReplies,
                     messageSpacing = BubbleSpacing.normalized(bs.messageSpacing),
-                    bubblePresets = bs.bubblePresets.distinctBy { it.id }.take(50).map { it.normalized().let { p -> p.copy(decoration = p.decoration.mapImages(::picture)) } },
+                    bubblePresets = bs.bubblePresets.distinctBy { it.id }.take(50).map { it.normalized().let { p -> p.copy(decoration = p.decoration.mapImages(::picture), look = p.look?.let { it.copy(file = picture(it.file)) }) } },
                     bubbleDecoration = bs.bubbleDecoration.normalized().let { it.copy(faceImage = picture(it.faceImage), starImage = picture(it.starImage), components = it.components.map { item -> item.copy(image = picture(item.image)) }).normalized() },
                     bubbleBackgrounds = bs.bubbleBackgrounds.mapValues { it.value.normalized() },
+                    playlists = bs.playlists.filterKeys { key -> companions.any { it.id.toString() == key } },
                     taBubbleThemes = bs.taBubbleThemes.filterKeys { key -> companions.any { ta -> ta.id.toString() == key } },
                     letterReply = ReplyWhen.of(bs.letterReply),
+                    holidayLetters = bs.holidayLetters.filterKeys { key -> companions.any { ChatNames.key(it) == key } },
                     letterEveryDays = bs.letterEveryDays,
                     defaultEnvelopeTheme = bs.defaultEnvelopeTheme.take(100),
                     customEnvelopeThemes = bs.customEnvelopeThemes,
@@ -704,8 +807,13 @@ class BackupService(
                     expandVoiceText = bs.expandVoiceText,
                     showThought = bs.showThought,
                     showTokenUsage = bs.showTokenUsage,
+                    hideChatModelName = bs.hideChatModelName,
+                    enterToSend = bs.enterToSend,
+                    deepSeekWebSearch = bs.deepSeekWebSearch,
+                    messageTranslationLanguage = MessageTranslationRules.language(bs.messageTranslationLanguage),
                     messageRichText = bs.messageRichText,
                     messageColors = bs.messageColors,
+                    answerExplanationModels = bs.answerExplanationModels,
                 )
             }
             settings.setCurrentCompanion(companions.first().id)
@@ -722,6 +830,7 @@ class BackupService(
                 worldOutside = d.worldArticles.count { it.space == "outside" },
                 worldWishes = d.worldWishes.size,
                 worldBookmarks = d.worldBookmarks.size, worldShelf = d.worldShelf.size, worldPictures = d.worldPictures.size, worldPictureLooks = d.worldPictureLooks.size, worldAlbumPhotos = d.worldAlbumPhotos.size, worldAlbumLooks = d.worldAlbumLooks.size,
+                savingsEntries = d.savingsEntries.size,
                 missingGroupDraftImages = d.groups.sumOf { g -> MessageImages.decode(g.draftImages).count { picture(it.file) == null } },
                 missingGroupDraftVoices = d.groups.count { g -> com.cleo.cleos.ai.GroupVoiceRules.draft(g.draftAudio, g.id)?.let { picture(it.file) == null } == true },
             )

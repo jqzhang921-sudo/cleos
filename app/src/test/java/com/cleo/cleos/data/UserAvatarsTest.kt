@@ -6,6 +6,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UserAvatarsTest {
+    @Test fun feedBackgroundIsIndependentOfCoverAndWallpaper() {
+        val s = AppSettings(wallpaper="home.jpg", feedCover="cover.jpg", feedBackground="feed.jpg")
+        assertTrue(UserAvatars.settingsFiles(s).containsAll(listOf("home.jpg","cover.jpg","feed.jpg")))
+        val reset = UserAvatars.settingsFiles(s.copy(feedBackground=null))
+        assertFalse("feed.jpg" in reset)
+        assertTrue(reset.containsAll(listOf("home.jpg","cover.jpg")))
+    }
     private fun ta(id: Long=1,avatar: String?=null)=CompanionEntity(id=id,apiBaseUrl="https://example.invalid",apiModel="fixture",createdAt=100,userAvatar=avatar)
     @Test fun oldProfilesInheritTheExistingDefault() {
         val old=Json.decodeFromString<CompanionEntity>("""{"id":1,"apiBaseUrl":"https://example.invalid","apiModel":"fixture","createdAt":100}""")

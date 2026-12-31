@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.TabScrollColumn
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -74,6 +75,10 @@ private fun WorldShelf(
     navigation: WorldNavigationModel, ready: Boolean,
 ) {
     val c = appContainer(); val p = LocalGlassPalette.current
+    val scope = rememberCoroutineScope()
+    var pendingRemoval by remember(ta?.id, ta?.createdAt) { mutableStateOf<Pair<WorldBookVolumes.Book, Long>?>(null) }
+    var deleting by remember(ta?.id, ta?.createdAt) { mutableStateOf(false) }
+    var deleteError by remember(ta?.id, ta?.createdAt) { mutableStateOf<String?>(null) }
     val schedule by remember(ta?.id) { ta?.let { c.db.world().observeSchedule(it.id) } ?: flowOf(null) }.collectAsStateWithLifecycle(null)
     val metadataRows by remember(ta?.id) { ta?.let { c.db.world().observeShelf(it.id) } ?: flowOf(emptyList()) }.collectAsStateWithLifecycle<List<WorldShelfEntity>?>(null)
     val metadata = metadataRows.orEmpty()
@@ -96,8 +101,8 @@ private fun WorldShelf(
                     Text("留一点时间给阅读", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = p.content, modifier = Modifier.weight(1f))
                     Text("${books.size} 份读物", color = p.contentSecondary, fontSize = 12.sp)
                 }
-                Text("让 TA 自己挑一份，也决定这次读多长，接着上次的地方读。", color = p.contentSecondary, fontSize = 14.sp, lineHeight = 23.sp)
-                Text("阅读会把标题、正文片段、相关想读理由和这本书的旧笔记发送给这位 TA 的模型。开启「记忆」时也会带上少量相关读书记忆。今日已用 $used / ${WorldReading.DAILY} 次，失败或停止退回次数。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+                ExpandableHint("让 TA 自己挑一份，也决定这次读多长，接着上次的地方读。", color = p.contentSecondary, fontSize = 14.sp, lineHeight = 23.sp)
+                ExpandableHint("今日已用 $used / ${WorldReading.DAILY} 次，失败或停止退回次数。阅读会把标题、正文片段、相关想读理由和这本书的旧笔记发送给这位 TA 的模型。开启「记忆」时也会带上少量相关读书记忆。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassButton(onClick = {
                         ta?.id?.let { if (busy) c.world.cancel(it) else c.world.start(it) }
@@ -112,7 +117,7 @@ private fun WorldShelf(
         }
         if (showReadingOptions) item(key = "reading-options") {
             WorldPanel {
-                Text("与窗外共用每天 ${WorldReading.DAILY} 次机会；TA 可以记几句、放下，也可以在「想读的」留一本书架上没有的书。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+                ExpandableHint("与窗外共用每天 ${WorldReading.DAILY} 次机会；TA 可以记几句、放下，也可以在「想读的」留一本书架上没有的书。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text("让 TA 自己读", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = p.content)
@@ -131,17 +136,17 @@ private fun WorldShelf(
                             }
                         })
                 }
-                Text("开启后约 15 分钟给第一次机会，之后每 4 小时左右一次；遇到聊天或通话占用会稍后重试。TA 自己选书，也决定本次读多长（目标 1500–18000 字符，按段落或余量收尾），用量随篇幅增加。与手动阅读、窗外共用每天 ${WorldReading.DAILY} 次机会，失败不扣次；TA 也可以不读，不会因此发消息。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+                ExpandableHint("开启后约 15 分钟给第一次机会，之后每 4 小时左右一次；遇到聊天或通话占用会稍后重试。TA 自己选书，也决定本次读多长（目标 1500–18000 字符，按段落或余量收尾），用量随篇幅增加。与手动阅读、窗外共用每天 ${WorldReading.DAILY} 次机会，失败不扣次；TA 也可以不读，不会因此发消息。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
                 if (schedule != null) {
                     val next = remember(schedule?.nextAt) { Instant.ofEpochMilli(schedule!!.nextAt).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("M月d日 HH:mm")) }
                     Text("下次机会：$next 起，由系统安排；省电或网络可能让它晚一些。停止阅读只结束本次，关闭这里才取消后续机会。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
                 }
-                Text("仅对这位 TA 生效；恢复备份后需重新开启。", color = p.contentSecondary, fontSize = 12.sp)
+                ExpandableHint("仅对这位 TA 生效；恢复备份后需重新开启。", color = p.contentSecondary, fontSize = 12.sp)
                 scheduleError?.let { Text(it, color = p.error, fontSize = 13.sp) }
             }
         }
         if (recent != null) item(key = "recent") { WorldShelfRecent(recent.part, onOpen, recent.book.takeIf { it.grouped }) }
-        if (articles.isEmpty()) item { WorldPanel { Text("书架还空着", color = p.content); Text("从手机里选一本 PDF、EPUB 或 TXT，也可以在「添加读物」中查找在线文库或粘贴文章。", color = p.contentSecondary) } }
+        if (articles.isEmpty()) item { WorldPanel { Text("书架还空着", color = p.content); ExpandableHint("从手机里选一本 PDF、EPUB 或 TXT，也可以在「添加读物」中查找在线文库或粘贴文章。", color = p.contentSecondary) } }
         item(key = "shelf-heading") { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("书架", color = p.content, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Text("${shown.size} 份", color = p.contentSecondary, fontSize = 12.sp)
@@ -151,12 +156,48 @@ private fun WorldShelf(
             SlidingCapsuleTabs(categories.map { it.value }, categories.indexOfFirst { it.key == category }, systemMotionEnabled(),
                 minTabWidth = 64.dp) { onCategory(categories[it].key) }
         }
-        if (category == "magazine") item { Text("按你填写的刊名和期号排列；分类不会改写原文或 TA 的阅读位置。", color = p.contentSecondary, fontSize = 12.sp) }
-        if (articles.isNotEmpty() && shown.isEmpty()) item { WorldPanel { Text("这里还没有读物", color = p.content); Text("打开原文后，在「整理读物」中选择分类；杂志可以填写刊名与期号。", color = p.contentSecondary) } }
+        if (category == "magazine") item { ExpandableHint("按你填写的刊名和期号排列；分类不会改写原文或 TA 的阅读位置。", color = p.contentSecondary, fontSize = 12.sp) }
+        if (articles.isNotEmpty() && shown.isEmpty()) item { WorldPanel { Text("这里还没有读物", color = p.content); ExpandableHint("打开原文后，在「整理读物」中选择分类；杂志可以填写刊名与期号。", color = p.contentSecondary) } }
         items(shown, key = { it.id }) { book ->
-            if (book.grouped) WorldShelfBook(book, onOpen)
-            else WorldShelfEntry(book.parts.first(), byId[book.id], onOpen)
+            WorldShelfCardMenu(book, byId[book.id], onOpen) {
+                deleteError = null
+                pendingRemoval = book to c.world.revision()
+            }
         }
+    }
+    val removal = pendingRemoval
+    if (ta != null && removal != null) {
+        val (book, revision) = removal
+        AlertDialog(
+            onDismissRequest = { if (!deleting) pendingRemoval = null },
+            title = { Text(if (book.grouped) "删除整本书？" else "删除读物？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val volumes = if (book.grouped) "的全部 ${book.parts.size} 卷" else ""
+                    Text("《${book.title}》${volumes}将从书架移除，阅读进度、书签和关联笔记也会删除。")
+                    deleteError?.let { Text(it, color = p.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !deleting, onClick = {
+                    deleting = true
+                    deleteError = null
+                    scope.launch {
+                        try {
+                            c.world.deleteShelfBook(ta.id, ta.createdAt, revision, book)
+                            pendingRemoval = null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            deleteError = "删除没有完成，请关闭弹窗后重新选择。"
+                        } finally {
+                            deleting = false
+                        }
+                    }
+                }) { Text(if (deleting) "正在删除…" else "删除", color = p.error) }
+            },
+            dismissButton = { TextButton(enabled = !deleting, onClick = { pendingRemoval = null }) { Text("取消") } },
+        )
     }
 }
 
@@ -170,7 +211,7 @@ internal fun WorldPasteForm(ta: CompanionEntity, top: Dp, bottom: Dp, backdrop: 
     var saving by remember { mutableStateOf(false) }
     TabScrollColumn(Modifier.fillMaxSize().imePadding().fadeUnderTopBar(top, bottom), contentPadding = worldPadding(top, bottom), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { Text("放进${ta.name.ifBlank { "TA" }}的书架", color = p.content, fontSize = 20.sp, fontWeight = FontWeight.SemiBold) }
-        item { Text("适合短文章。来源可以写作者、刊物或链接；填写链接不会自动抓取网页。保存文章不会调用模型。", color = p.contentSecondary, lineHeight = 23.sp) }
+        item { ExpandableHint("适合短文章。来源可以写作者、刊物或链接；填写链接不会自动抓取网页。保存文章不会调用模型。", color = p.contentSecondary, lineHeight = 23.sp) }
         item { OutlinedTextField(title, { if (it.length <= 120) title = it }, Modifier.fillMaxWidth(), label = { Text("文章标题") }, enabled = !saving, singleLine = true) }
         item { OutlinedTextField(source, { if (it.length <= 500) source = it }, Modifier.fillMaxWidth(), label = { Text("作者 / 来源（选填）") }, enabled = !saving) }
         item { OutlinedTextField(body, { if (it.length <= WorldReading.MAX_TEXT) body = it }, Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 420.dp), label = { Text("文章正文") }, enabled = !saving, maxLines = 16, supportingText = { Text("${body.length} / ${WorldReading.MAX_TEXT}") }) }
@@ -283,7 +324,7 @@ internal fun WorldArticlePage(article: WorldArticleEntity?, ta: CompanionEntity?
                         SlidingCapsuleTabs(listOf("整理显示", "原始文字"), if (raw) 1 else 0, systemMotionEnabled()) {
                             displayOriginal(it == 1)
                         }
-                        Text("收紧多余空白，保留书内目录；显示方式不会改写原文、阅读位置或笔记引用。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 19.sp)
+                        ExpandableHint("收紧多余空白，保留书内目录；显示方式不会改写原文、阅读位置或笔记引用。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 19.sp)
                     }
                     Row {
                         TextButton(onClick = { showImportInfo = !showImportInfo }) { Text(if (showImportInfo) "收起导入信息" else "导入信息") }

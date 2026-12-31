@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.lab
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -395,7 +396,7 @@ private fun Specimen(modifier: Modifier) {
             drawCircle(Color(0xFF34C759), 22.dp.toPx(), Offset(size.width * 0.5f, size.height * 0.35f))
             drawCircle(Color(0xFF5856D6), 34.dp.toPx(), Offset(size.width * 0.78f, size.height * 0.6f), style = Stroke(6.dp.toPx()))
         }
-        Text(
+        ExpandableHint(
             "把上面那块玻璃拖到文字和条纹上，看边缘怎样把后面的东西弯进来。按住它，它会亮起来、鼓起来。",
             color = palette.content,
             fontSize = 17.sp,

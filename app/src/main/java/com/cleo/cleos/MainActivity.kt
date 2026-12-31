@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
                 CleosTheme(s, container.images) {
                     CleosNavHost()
                     com.cleo.cleos.ui.common.UpdatePrompt(container)
+                    com.cleo.cleos.ui.settings.CoachPrompt(container, this@MainActivity)
                 }
                 LaunchedEffect(Unit) {
                     kotlinx.coroutines.delay(1500)
@@ -88,6 +89,7 @@ class MainActivity : ComponentActivity() {
     // killed on many phones, so nothing waits for one.
     override fun onResume() {
         super.onResume()
+        container.quietMusic.refreshAccess()
         container.letters.tick()
         container.appScope.launch { container.focus.reconcile() }
     }

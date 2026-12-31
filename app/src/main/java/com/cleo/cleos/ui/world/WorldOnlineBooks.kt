@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.SlidingCapsuleTabs
 import com.cleo.cleos.ui.common.systemMotionEnabled
 
@@ -69,15 +70,15 @@ internal fun WorldOnlineBooks(ta: CompanionEntity, top: Dp, bottom: Dp, backdrop
         item { Text(if (selected == null) "从在线文库找读物" else "确认这份读物", color = p.content, fontSize = 21.sp, fontWeight = FontWeight.SemiBold) }
         if (selected == null) item { WorldPanel {
             Text("中文维基文库", color = p.content, fontSize = 18.sp)
-            Text("先按书名或篇章标题查找，核对后再放进${ta.name.ifBlank { "TA" }}的书架。这里只搜索中文维基文库，不是全网书库，不自动拼接整本书或下载图片。", color = p.contentSecondary, fontSize = 14.sp, lineHeight = 23.sp)
-            Text("点击查找，只把检索词发到 zh.wikisource.org；取回与预览不调用模型，也不扣阅读机会。加入书架后，TA 开始阅读时才会把标题、来源和本次片段发到其模型接口。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+            ExpandableHint("先按书名或篇章标题查找，核对后再放进${ta.name.ifBlank { "TA" }}的书架。这里只搜索中文维基文库，不是全网书库，不自动拼接整本书或下载图片。", color = p.contentSecondary, fontSize = 14.sp, lineHeight = 23.sp)
+            ExpandableHint("点击查找，只把检索词发到 zh.wikisource.org；取回与预览不调用模型，也不扣阅读机会。加入书架后，TA 开始阅读时才会把标题、来源和本次片段发到其模型接口。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
             SlidingCapsuleTabs(listOf("按标题", "全文线索"), if (fullText) 1 else 0, systemMotionEnabled(), enabled = !loading && !saving) {
                 onFullText(it == 1)
                 results = null
                 preview = null
                 message = null
             }
-            Text(if (fullText) "全文线索会匹配正文中的提及，不代表找到了同名作品。可用作者或关键词继续找线索。" else "先查完整标题，支持简繁标题转换；没有同名页面时，再查标题中含这些字的篇章。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+            ExpandableHint(if (fullText) "全文线索会匹配正文中的提及，不代表找到了同名作品。可用作者或关键词继续找线索。" else "先查完整标题，支持简繁标题转换；没有同名页面时，再查标题中含这些字的篇章。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
             OutlinedTextField(query, { if (it.length <= 100) { onQuery(it); results = null; preview = null; message = null } }, Modifier.fillMaxWidth(),
                 label = { Text(if (fullText) "作者 / 关键词" else "书名 / 篇章") }, enabled = !loading && !saving, singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -138,6 +139,6 @@ internal fun WorldOnlineBooks(ta: CompanionEntity, top: Dp, bottom: Dp, backdrop
                 TextButton(onClick = { preview = null }, enabled = !saving) { Text("返回结果") }
             } }
         }
-        item { Text("每次最多 5 个候选；大页面请改用 PDF、EPUB 或 TXT 导入。来源不可用时保留已有读物；返回或停止取回不会自动保存。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp) }
+        item { ExpandableHint("每次最多 5 个候选；大页面请改用 PDF、EPUB 或 TXT 导入。来源不可用时保留已有读物；返回或停止取回不会自动保存。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp) }
     }
 }

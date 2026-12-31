@@ -7,6 +7,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FavoritesTest {
+    @Test fun catHouseCanReopenFromSnapshotWithoutChatHistory() {
+        val html = "<html><head><title>咪咪的小屋</title></head><body>" + "猫".repeat(5000) + "</body></html>"
+        val parts = FavoriteContent.select(listOf(message(1, "assistant", "搭好了。\n$html")), setOf(1L), "我", "TA")
+        val saved = FavoriteContent.decode(FavoriteContent.encode(parts)).single()
+        val work = saved.creation()!!
+        assertEquals("咪咪的小屋", work.title)
+        assertEquals(html, (work.card as com.cleo.cleos.ai.Creation).html)
+        assertNull(saved.copy(role = "user").creation())
+        assertNull(saved.copy(text = html.dropLast(1)).creation())
+    }
+
     private fun message(id: Long, role: String = "user", text: String = "消息 $id", at: Long = id) =
         MessageEntity(id = id, conversationId = 4, role = role, content = text, createdAt = at)
 

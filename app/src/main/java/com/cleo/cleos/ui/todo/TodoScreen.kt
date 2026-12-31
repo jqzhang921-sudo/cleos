@@ -82,6 +82,9 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -159,17 +162,19 @@ private data class LeavingTodo(val todo: TodoEntity, val index: Int)
 private enum class TodoSection { Agenda, All, Undated }
 
 @Composable
-private fun TodoMenuItem(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun TodoMenuItem(icon: ImageVector, label: String, enabled: Boolean, current: Boolean? = null, onClick: () -> Unit) {
     val palette = LocalGlassPalette.current
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(18.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { if (current != null) selected = current }
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, Modifier.size(20.dp), tint = if (enabled) palette.accentContent else palette.contentSecondary)
-        Text(label, color = if (enabled) palette.content else palette.contentSecondary, fontSize = 15.sp)
+        Text(label, Modifier.weight(1f), color = if (enabled) palette.content else palette.contentSecondary, fontSize = 15.sp)
+        if (current == true) Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = palette.accentContent)
     }
 }
 
@@ -199,6 +204,17 @@ fun TodoTab(bottomInset: Dp, sectionHeader: @Composable () -> Unit = {}) {
     }
     val chosenRows = entries[selected].orEmpty()
     var calendarLevel by key("agendaCalendarLevel") { rememberSaveable { mutableStateOf(AgendaCalendarLevel.Week) } }
+    var compactView by rememberSaveable { mutableStateOf(AgendaView.List) }
+    val agendaView = when (calendarLevel) {
+        AgendaCalendarLevel.Week -> compactView
+        AgendaCalendarLevel.Month -> AgendaView.Overview
+        AgendaCalendarLevel.Schedule -> AgendaView.MonthEvents
+    }
+    var viewMenu by remember { mutableStateOf(false) }
+    var viewAnchor by remember { mutableStateOf<Rect?>(null) }
+    LaunchedEffect(pager.currentPage) {
+        if (pager.currentPage != TodoSection.Agenda.ordinal) viewMenu = false
+    }
     var detailDay by rememberSaveable { mutableStateOf<Long?>(null) }
     var eventDetail by remember { mutableStateOf<Pair<CalEvent, LocalDate>?>(null) }
     var editing by remember { mutableStateOf<TodoEntity?>(null) }
@@ -269,6 +285,26 @@ fun TodoTab(bottomInset: Dp, sectionHeader: @Composable () -> Unit = {}) {
                 }
             }
         }
+        viewAnchor?.let { anchor ->
+            GlassFloatingPanel(
+                visible = viewMenu,
+                backdrop = page,
+                title = "日历视图",
+                onDismiss = { viewMenu = false },
+                modifier = Modifier.matchParentSize(),
+                anchor = anchor,
+            ) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    AgendaView.entries.forEach { view ->
+                        TodoMenuItem(view.icon, view.label, enabled = viewMenu, current = view == agendaView) {
+                            if (view.level == AgendaCalendarLevel.Week) compactView = view
+                            calendarLevel = view.level
+                            viewMenu = false
+                        }
+                    }
+                }
+            }
+        }
     }) {
         Column(Modifier.fillMaxSize().padding(top = statusTop + topBarHeight + 8.dp)) {
             Box(Modifier.padding(horizontal = 16.dp)) { sectionHeader() }
@@ -287,6 +323,25 @@ fun TodoTab(bottomInset: Dp, sectionHeader: @Composable () -> Unit = {}) {
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     when (TodoSection.entries[page]) {
                         TodoSection.Agenda -> {
+                            GlassSurface(
+                                Modifier.onGloballyPositioned { viewAnchor = it.boundsInRoot() }
+                                    .heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp))
+                                    .clickable(role = Role.Button) { viewMenu = !viewMenu }
+                                    .semantics {
+                                        contentDescription = "切换日历视图"
+                                        stateDescription = agendaView.label
+                                    },
+                                style = palette.card,
+                                shape = GlassShape.Rounded(22.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                            ) {
+                                Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(agendaView.icon, null, Modifier.size(17.dp), tint = palette.accentContent)
+                                    Text(agendaView.label, color = palette.content, fontSize = 13.sp)
+                                    Icon(Icons.Rounded.ExpandMore, null, Modifier.size(16.dp), tint = palette.contentSecondary)
+                                }
+                            }
                             AgendaCalendar(
                                 focused = selected, today = today, level = calendarLevel, entries = entries,
                                 motion = motion, onLevelChange = { calendarLevel = it },
@@ -298,13 +353,23 @@ fun TodoTab(bottomInset: Dp, sectionHeader: @Composable () -> Unit = {}) {
                                 onPick = dates::pick,
                                 onOverflow = { day -> dates.pick(day); detailDay = day.toEpochDay() },
                             )
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (selected == today) "今天的安排" else "${Dates.monthDay(selected)}的安排",
-                                    Modifier.weight(1f), color = palette.content, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                                if (chosenRows.isNotEmpty()) Text("${chosenRows.size} 项", color = palette.contentSecondary, fontSize = 12.sp)
+                            if (agendaView == AgendaView.Week) {
+                                AgendaWeek(selected, entries, zone, dates::pick, vm::toggle, ::openAgendaItem)
+                            } else {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (selected == today) "今天的安排" else "${Dates.monthDay(selected)}的安排",
+                                        Modifier.weight(1f), color = palette.content, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                                    if (chosenRows.isNotEmpty()) Text("${chosenRows.size} 项", color = palette.contentSecondary, fontSize = 12.sp)
+                                }
+                                when (agendaView) {
+                                    AgendaView.List -> AgendaList(chosenRows, selected, zone, vm::toggle) { openAgendaItem(it, selected) }
+                                    AgendaView.Timeline -> AgendaTimeline(chosenRows, selected, zone, vm::toggle) { openAgendaItem(it, selected) }
+                                    else -> chosenRows.forEach { item ->
+                                        AgendaRow(item, selected, zone, vm::toggle) { openAgendaItem(item, selected) }
+                                    }
+                                }
+                                if (state.loaded && chosenRows.isEmpty()) TodoEmpty("这天没有安排")
                             }
-                            chosenRows.forEach { item -> AgendaRow(item, selected, zone, vm::toggle) { openAgendaItem(item, selected) } }
-                            if (state.loaded && chosenRows.isEmpty()) TodoEmpty("这天没有安排")
                             if (!access.canRead) TextButton(onClick = access.connect) { Text("显示手机日历") }
                         }
                         TodoSection.All, TodoSection.Undated -> {
@@ -343,7 +408,7 @@ fun TodoTab(bottomInset: Dp, sectionHeader: @Composable () -> Unit = {}) {
             confirmButton = { TextButton(onClick = { eventDetail = null }) { Text("完成") } })
     }
     if (creating) {
-        TodoEditDialog(
+        TodoEditSheet(
             todo = TodoEntity(title = dates.todoDraft, dueDay = newDue, createdAt = 0L),
             onTitleChange = { dates.todoDraft = it },
             onDismiss = { creating = false },
@@ -355,7 +420,7 @@ fun TodoTab(bottomInset: Dp, sectionHeader: @Composable () -> Unit = {}) {
         )
     }
     editing?.let { todo ->
-        TodoEditDialog(
+        TodoEditSheet(
             todo = todo,
             onFocus = { draft ->
                 editing = null

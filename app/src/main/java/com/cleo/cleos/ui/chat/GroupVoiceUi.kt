@@ -2,7 +2,6 @@ package com.cleo.cleos.ui.chat
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.media.MediaPlayer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -92,38 +91,6 @@ internal fun rememberGroupRecording(groupId: Long, epoch: Long, enabled: Boolean
     }, { cancelling = it }, ::finish)
 }
 
-internal data class GroupPlayback(val file: String?, val play: (String) -> Unit, val stop: () -> Unit)
-
-@Composable
-internal fun rememberGroupPlayback(groupId: Long, epoch: Long, onHint: (String) -> Unit): GroupPlayback {
-    val c = appContainer()
-    var playing by remember(groupId, epoch) { mutableStateOf<String?>(null) }
-    val players = remember(groupId, epoch) { arrayOfNulls<MediaPlayer>(1) }
-    val hint by rememberUpdatedState(onHint)
-    val owner = LocalLifecycleOwner.current
-    fun stop() { players[0]?.let { runCatching { it.stop() }; it.release() }; players[0] = null; playing = null }
-    DisposableEffect(owner, players) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) stop() }
-        owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer); stop() }
-    }
-    return GroupPlayback(playing, { file ->
-        val same = playing == file
-        stop()
-        if (!same) {
-            val p = MediaPlayer()
-            players[0] = p; playing = file
-            runCatching {
-                p.setDataSource(c.images.file(file).path)
-                p.setOnPreparedListener { if (players[0] === it) runCatching { it.start() }.onFailure { stop(); hint("这段语音暂时放不了") } }
-                p.setOnCompletionListener { if (players[0] === it) stop() }
-                p.setOnErrorListener { media, _, _ -> if (players[0] === media) { stop(); hint("这段语音暂时放不了") }; true }
-                p.prepareAsync()
-            }.onFailure { stop(); hint("这段语音读不到") }
-        }
-    }, ::stop)
-}
-
 @Composable
 internal fun GroupRecordingCard(state: GroupRecording) {
     val palette = LocalGlassPalette.current
@@ -138,15 +105,16 @@ internal fun GroupRecordingCard(state: GroupRecording) {
 
 @Composable
 internal fun GroupVoiceDraftCard(voice: GroupVoiceDraft, text: String, transcribing: Boolean, enabled: Boolean,
-    playback: GroupPlayback, onText: (String) -> Unit, onRetry: () -> Unit, onRemove: () -> Unit) {
+    playback: VoicePlayback, onText: (String) -> Unit, onRetry: () -> Unit, onRemove: () -> Unit) {
     val palette = LocalGlassPalette.current
     GlassSurface(Modifier.fillMaxWidth(), style = palette.card, shape = GlassShape.Rounded(20.dp), contentPadding = PaddingValues(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("群语音 · ${Voice.duration(voice.ms)}", color = palette.content, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                GlassIconButton(if (playback.file == voice.file) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                    if (playback.file == voice.file) "停止群语音草稿" else "播放群语音草稿",
-                    { playback.play(voice.file) }, LocalWallpaperBackdrop.current)
+                val active = playback.file == voice.file && (playback.playing || playback.durationMs <= 0)
+                GlassIconButton(if (active) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    if (active) "暂停群语音草稿" else "播放群语音草稿",
+                    { playback.toggle(voice.file) }, LocalWallpaperBackdrop.current)
                 GlassIconButton(Icons.Rounded.Close, "移除群语音草稿", onRemove, LocalWallpaperBackdrop.current, enabled = enabled)
             }
             if (transcribing) Text("正在转文字，可以播放或移除这段录音…", color = palette.contentSecondary, fontSize = 12.sp)

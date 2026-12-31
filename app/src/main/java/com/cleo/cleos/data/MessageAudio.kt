@@ -8,7 +8,7 @@ import kotlinx.serialization.json.Json
  * it goes into backups the same way, and its length.
  */
 @Serializable
-data class MessageAudio(val file: String, val ms: Long)
+data class MessageAudio(val file: String, val ms: Long, val native: Boolean = false)
 
 object MessageAudios {
     private val json = Json { ignoreUnknownKeys = true }

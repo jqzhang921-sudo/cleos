@@ -1,5 +1,9 @@
 package com.cleo.cleos.ui.focus
 
+import com.cleo.cleos.ui.common.ExpandableHint
+import com.cleo.cleos.focus.permissionKey
+import com.cleo.cleos.focus.Support
+import com.cleo.cleos.ui.settings.Access
 import android.Manifest
 import android.content.Intent
 import android.os.Build
@@ -66,6 +70,15 @@ fun FocusScreen(taskId: Long?, onBack: () -> Unit) {
     LaunchedEffect(active?.id) { if (active != null) pageScroll.scrollTo(0) }
     val companions by remember { c.companions.all }.collectAsStateWithLifecycle(emptyList())
     var companionId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val currentTa by c.companions.current.collectAsStateWithLifecycle(null)
+    val grants by c.coach.permissions.collectAsStateWithLifecycle()
+    val watching by c.coach.active.collectAsStateWithLifecycle()
+    val guardTa = if(companionId==null) currentTa else companions.firstOrNull { it.id==companionId }
+    val guardApps = grants[guardTa?.permissionKey()].orEmpty().filter { it.supervise }
+    var target by remember(guardTa?.permissionKey()) { mutableStateOf<String?>(null) }
+    var wakeOnEnd by remember(guardTa?.permissionKey()) { mutableStateOf(true) }
+    var pickingApp by remember { mutableStateOf(false) }
+    val selectedApp = guardApps.firstOrNull { it.pkg==target }
     var chooseCompanion by remember { mutableStateOf(false) }
     val accompanied = (active ?: last)?.takeIf { it.companionId != null && it.phase == "focus" }
     var focusInput by rememberSaveable { mutableStateOf(c.focus.focusMinutes.toString()) }
@@ -177,6 +190,11 @@ fun FocusScreen(taskId: Long?, onBack: () -> Unit) {
                         }
                         TextButton(enabled = !busy, onClick = { endConfirm = active }) { Text("提前结束") }
                     }
+                    watching?.takeIf { it.focusId==active.id }?.let { guard ->
+                        Text("严格陪伴 · "+guard.app.name+if(active.status=="paused") " · 已暂停" else " · 已提醒 "+guard.visits+" 次",
+                            color=palette.accentContent,fontSize=14.sp)
+                        TextButton({c.coach.stop(guard.id)}) { Text("仅结束监督") }
+                    }
                     Text(if (active.status == "paused") "暂停期间不计时，准备好后再继续。" else "可以离开这页、切换应用或锁屏，计时会继续。", color = palette.contentSecondary,
                         fontSize = 13.sp, textAlign = TextAlign.Center)
                 }
@@ -219,16 +237,58 @@ fun FocusScreen(taskId: Long?, onBack: () -> Unit) {
                     }
                     if (companionId != null) {
                         TextButton(onClick = { chooseCompanion = true }) { Text("换一位 TA") }
-                        Text("开始和结束时各回应一次，中途不催促。会将这次的标题、时长和该 TA 的角色设定发给其模型；回应只留在专注页，离开后可回来查看。计时不等回复。",
+                        ExpandableHint("开始和结束时各回应一次，中途不催促。会将这次的标题、时长和该 TA 的角色设定发给其模型；回应只留在专注页，离开后可回来查看。计时不等回复。",
                             color = palette.contentSecondary, fontSize = 12.sp)
                     }
+                    HorizontalDivider()
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("专注时监督应用",color=palette.content,fontSize=15.sp)
+                            Text(selectedApp?.name ?: "使用目标应用时持续悬浮，暂停或结束时收起",
+                                color=palette.contentSecondary,fontSize=12.sp)
+                        }
+                        Switch(checked=selectedApp!=null, enabled=!busy, onCheckedChange={
+                            if(it) pickingApp=true else target=null
+                        })
+                    }
+                    if(pickingApp) AlertDialog(onDismissRequest={pickingApp=false},
+                        title={Text("选择要监督的应用")},
+                        text={ Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Text("使用 "+(guardTa?.name?.ifBlank { "TA" } ?: "TA")+" 的监督授权。可在「设置 → 能做的事 → 陪我自律」勾选应用。")
+                            guardApps.forEach { app ->
+                                TextButton({target=app.pkg;pickingApp=false},Modifier.fillMaxWidth()) {
+                                    Text(app.name+" · "+app.pkg)
+                                }
+                            }
+                        } },confirmButton={TextButton({pickingApp=false}) { Text("取消") }})
+                    if(selectedApp!=null) {
+                        Text("严格陪伴 · 仅在本机检查前台应用。可从通知栏结束监督，不影响专注计时。",
+                            color=palette.contentSecondary,fontSize=12.sp)
+                        TextButton({pickingApp=true}) { Text("换个应用") }
+                        if(companionId==null && guardTa?.proactive==true) {
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                Checkbox(wakeOnEnd,{wakeOnEnd=it})
+                                Text("到期让 TA 主动找我",color=palette.content)
+                            }
+                            Text("向模型提供提醒次数，可能产生接口用量。",color=palette.contentSecondary,fontSize=12.sp)
+                        } else if(companionId!=null) Text("到期时 TA 在专注页回应，不重复发私聊。",color=palette.contentSecondary,fontSize=12.sp)
+                        Access(c.coach,Support.Guard)
+                    }
                     Button(enabled = !busy && focus != null && rest != null, onClick = {
+                        val app=selectedApp
+                        val owner=guardTa
+                        val issue=if(app!=null) c.coach.guardProblem() else null
+                        if(issue!=null) { error=issue; return@Button }
                         run {
-                            c.focus.start(title, taskId?.takeIf { id -> todos.any { it.id == id } }, requireNotNull(focus), requireNotNull(rest), companionId = companionId)
+                            val row=c.focus.start(title, taskId?.takeIf { id -> todos.any { it.id == id } }, requireNotNull(focus), requireNotNull(rest), companionId = companionId)
+                            if(app!=null && owner!=null) {
+                                c.coach.guardFocus(owner,app,row,wakeOnEnd && owner.proactive)?.let { error="专注已开始，监督未启动。"+it }
+                            }
+                            target=null
                             companionId = null
                         }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("开始专注") }
-                    Text("自由专注 · 不限制使用其他应用。结束后可选择休息，待办由你确认完成。", color = palette.contentSecondary, fontSize = 13.sp)
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if(selectedApp==null) "开始专注" else "开始专注并监督") }
+                    ExpandableHint("专注期间可选严格陪伴。结束后可选择休息，待办由你确认完成。", color = palette.contentSecondary, fontSize = 13.sp)
                 }
             }
             if (active != null) accompanied?.let { companionCard(it) }

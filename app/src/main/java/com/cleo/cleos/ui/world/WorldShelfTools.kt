@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.TabScrollColumn
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
@@ -43,7 +44,7 @@ internal fun WorldOrganize(ta: CompanionEntity, article: WorldArticleEntity) {
             OutlinedTextField(series, { if (it.length <= 80) series = it }, Modifier.fillMaxWidth(), label = { Text("刊名") }, singleLine = true, enabled = !saving)
             OutlinedTextField(issue, { if (it.length <= 80) issue = it }, Modifier.fillMaxWidth(), label = { Text("期号 / 日期（选填）") }, singleLine = true, enabled = !saving)
         }
-        Text("只整理书架信息，原文和 TA 的阅读进度保持。杂志按填写的刊名与期号排列，未核实出版信息，也不会自动订阅。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+        ExpandableHint("只整理书架信息，原文和 TA 的阅读进度保持。杂志按填写的刊名与期号排列，未核实出版信息，也不会自动订阅。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
         TextButton(enabled = !saving && (kind != "magazine" || series.isNotBlank()), onClick = {
             val selected = kind; val name = if (selected == "magazine") series else ""; val number = if (selected == "magazine") issue else ""
             saving = true; error = null
@@ -95,7 +96,7 @@ internal fun WorldBookmarks(ta: CompanionEntity?, articles: List<WorldArticleEnt
     val list = worldPageScroll(navigation, "bookmarks", ta?.id, ready && markRows != null)
     TabScrollColumn(Modifier.fillMaxSize().fadeUnderTopBar(0.dp, bottom), state = list, contentPadding = worldPadding(0.dp, bottom), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { Text("你的书签，留给下次回看", color = p.content, fontSize = 18.sp) }
-        item { Text("这里和 TA 的阅读位置分开。打开原文，在想留下的段落下添加书签。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp) }
+        item { ExpandableHint("这里和 TA 的阅读位置分开。打开原文，在想留下的段落下添加书签。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp) }
         item { GlassSearchField(query, { if (it.length <= 100) query = it }, placeholder = "翻找书签", description = "搜索书签", clearDescription = "清除书签搜索") }
         if (filtered.isEmpty()) item { WorldPanel { Text(if (marks.isEmpty()) "还没有书签" else "没有找到这枚书签", color = p.content) } }
         error?.let { item { Text(it, color = p.error, fontSize = 12.sp) } }

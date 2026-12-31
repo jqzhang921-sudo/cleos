@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cleos · 收件箱</title><link rel="stylesheet" href="/style.css">
+<main class="inbox"><header><strong>Cleos</strong><span>我的收件箱</span></header>
+<nav class="rail"><button id="topics">愿望管理</button><button id="letters">原始来信</button><button id="log">更新日志</button></nav>
+<p id="error" role="alert"></p>
+<section id="board">
+<div class="filters"><input id="find" type="search" placeholder="搜索愿望或版本"><select id="progress" aria-label="进度"></select><select id="visibility" aria-label="公开范围"><option value="">全部范围</option><option value="0">仅后台</option><option value="1">已公开</option></select><button id="new">新建愿望</button><button id="sync">刷新</button></div>
+<p id="overview"></p><section id="cards"></section></section>
+<section id="journal" hidden><h2>已完成的愿望</h2><p>按版本整理，仅包含已公开的标题和概述。</p><button id="copy">复制更新日志</button><pre id="notes"></pre></section>
+<dialog id="editor"><form id="topicForm"><h2>整理愿望</h2>
+<label>标题<input required maxlength="50" id="title"></label>
+<label>匿名概述<textarea id="summary" class="paper" rows="4" maxlength="240" placeholder="用自己的话概括，去掉昵称、设备和私人细节"></textarea></label>
+<div class="filters"><select id="category" aria-label="类别"></select><select id="domain" aria-label="领域"></select><select id="phase" aria-label="开发进度"></select></div>
+<label>关联版本<input id="version" maxlength="30" placeholder="选填，例如 0.43.0"></label>
+<label><input type="checkbox" id="visible"> 已审核匿名内容，保存后公开到许愿墙</label>
+<small>公开字段包括标题、概述、类型、领域、进度和版本。原信始终私密。</small>
+<p role="alert" id="issue"></p><div class="filters"><button>保存</button><button type="button" id="cancel">取消</button></div></form></dialog>
+<section id="inbox" hidden>
+<label><input type="checkbox" id="unassigned"> 只看未归类</label>
+<div class="filters"><select id="kind" aria-label="类型"></select><select id="area" aria-label="功能"></select><select id="status" aria-label="状态"></select><input id="query" type="search" placeholder="搜索来信或编号"><button id="refresh">刷新</button><button id="export">导出筛选结果</button></div>
+<p id="stats"></p><section id="messages"></section></section></main><script src="/app.js"></script></html>

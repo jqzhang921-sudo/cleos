@@ -3,10 +3,13 @@ package com.cleo.cleos.qa
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.room.Room
 import com.cleo.cleos.ai.*
 import com.cleo.cleos.data.*
 import com.cleo.cleos.data.db.*
+import com.cleo.cleos.ui.feed.FeedScreen
+import com.cleo.cleos.ui.theme.CleosTheme
 import kotlinx.coroutines.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
@@ -21,6 +24,15 @@ class FeedThreadQaActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         check(Build.HARDWARE in setOf("ranchu", "goldfish") && applicationInfo.flags and 2 != 0)
+        if (intent.getBooleanExtra("composer", false)) {
+            val images = ImageStore(this)
+            setContent {
+                CleosTheme(AppSettings(), images) {
+                    FeedScreen(onBack = ::finish, onOpenImage = {})
+                }
+            }
+            return
+        }
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             val result = JSONObject(); val checks = mutableListOf<String>()
             try { exercise(checks); result.put("ok", true) } catch (e: Throwable) { result.put("ok", false).put("error", e.stackTraceToString()) }

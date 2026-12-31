@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.settings
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -185,7 +186,7 @@ internal fun LetterPace(settings: AppSettings, vm: SettingsViewModel) {
             valueRange = 1f..14f,
             steps = 12,
         )
-        Text(
+        ExpandableHint(
             "隔够了也不一定写：这段时间聊过一阵，或者有新日记，TA 才会动笔。你寄的信，回信什么时候到在寄的时候选。",
             color = palette.contentSecondary,
             fontSize = 12.sp,

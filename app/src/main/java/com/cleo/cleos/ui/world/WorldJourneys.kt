@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.SlidingCapsuleTabs
 import com.cleo.cleos.ui.common.systemMotionEnabled
 
@@ -96,7 +97,7 @@ internal fun WorldJourneys(ta: CompanionEntity?, articles: List<WorldArticleEnti
     TabScrollColumn(Modifier.fillMaxSize().fadeUnderTopBar(top, bottom), state = list, contentPadding = worldPadding(top, bottom), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item(key = "intro") { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("把好奇连成一条线", color = p.content, fontSize = 18.sp, fontWeight = FontWeight.Medium)
-            Text("围绕一个地方或主题，把这位 TA 已保存的公开见闻按顺序放在一起。图片、摘要与感想各有出处，浏览不调用模型。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 22.sp)
+            ExpandableHint("围绕一个地方或主题，把这位 TA 已保存的公开见闻按顺序放在一起。图片、摘要与感想各有出处，浏览不调用模型。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 22.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GlassButton(onClick = { edit(null) }, enabled = ta != null, backdrop = backdrop) { Text("新建专题") }
                 TextButton(onClick = { navigation.openRecentJourney() }, enabled = ta != null) { Text("随意漫游") }
@@ -106,7 +107,7 @@ internal fun WorldJourneys(ta: CompanionEntity?, articles: List<WorldArticleEnti
         } }
         if (topics.isEmpty()) item(key = "empty") { WorldPanel {
             Text("还没有保存专题", color = p.content, fontSize = 17.sp)
-            Text("可以先新建一份，也可以随意翻阅近期见闻。没有配图的资料仍可加入。", color = p.contentSecondary, fontSize = 14.sp, lineHeight = 23.sp)
+            ExpandableHint("可以先新建一份，也可以随意翻阅近期见闻。没有配图的资料仍可加入。", color = p.contentSecondary, fontSize = 14.sp, lineHeight = 23.sp)
         } }
         items(topics, key = { it.id }) { row ->
             val sources = WorldJourneyTopics.articles(ta?.id, row, entries, articles)
@@ -150,7 +151,7 @@ private fun WorldJourneyEditor(draft: WorldJourneyDraft, ta: CompanionEntity?, a
             val kinds = WorldJourneyTopics.kinds.entries.toList()
             SlidingCapsuleTabs(kinds.map { it.value }, kinds.indexOfFirst { it.key == draft.kind }, systemMotionEnabled(),
                 enabled = !draft.saving) { draft.kind = kinds[it].key }
-            Text("从已有窗外见闻中选择，再调整顺序。保存不复制正文、不请求模型。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+            ExpandableHint("从已有窗外见闻中选择，再调整顺序。保存不复制正文、不请求模型。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GlassButton(onClick = onSave, backdrop = backdrop, enabled = !draft.saving && draft.title.isNotBlank() && draft.selected.isNotEmpty()) { Text(if (draft.saving) "正在保存…" else "保存专题") }
                 TextButton(onClick = onCancel, enabled = !draft.saving) { Text("取消整理") }

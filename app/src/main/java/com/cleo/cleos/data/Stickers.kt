@@ -35,9 +35,9 @@ class Stickers(context: Context, private val db: AppDatabase, private val images
 
     suspend fun import(uri: Uri): PickedSticker = withContext(Dispatchers.IO) {
         picking.mkdirs()
-        val bytes = runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+        val bytes = runCatching { resolver.openInputStream(uri)?.use { it.readStickerBytes() } }.getOrNull()
             ?: throw StickerException("读不到这张图")
-        if (bytes.size > MAX_BYTES) throw StickerException("这张图太大了，超过 8 MB")
+        if (bytes.size > MAX_BYTES_STICKER) throw StickerException("这张图太大了，超过 8 MB")
         var animated = false
         var width = 0
         var height = 0
@@ -132,18 +132,10 @@ class Stickers(context: Context, private val db: AppDatabase, private val images
 
     private fun oneLine(s: String) = s.replace('\n', ' ').trim()
 
-    /** What a picture that moves is kept as, from its first bytes; null for the kinds kept still. */
-    private fun movingExtension(b: ByteArray): String? = when {
-        b.size >= 6 && String(b, 0, 4, Charsets.US_ASCII) == "GIF8" -> "gif"
-        b.size >= 12 && String(b, 0, 4, Charsets.US_ASCII) == "RIFF" && String(b, 8, 4, Charsets.US_ASCII) == "WEBP" -> "webp"
-        else -> null
-    }
-
     companion object {
         const val PREFIX = "sticker-"
         const val MAX_NAME = 20
         const val MAX_DESCRIPTION = 40
-        private const val MAX_BYTES = 8 * 1024 * 1024
 
         /** A still one's longer side: it is drawn at most a little over 100dp. */
         private const val STILL_EDGE = 512
@@ -151,4 +143,25 @@ class Stickers(context: Context, private val db: AppDatabase, private val images
         /** They would close the token early, or look like one ([[sticker:…]]). */
         private val NOT_IN_NAMES = setOf('[', ']', '【', '】')
     }
+}
+
+internal const val MAX_BYTES_STICKER = 8 * 1024 * 1024
+
+/** Stop at one byte over the limit, even when the picker reports no size. */
+internal fun java.io.InputStream.readStickerBytes(): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(16384)
+    while (out.size() <= MAX_BYTES_STICKER) {
+        val n = read(buffer, 0, minOf(buffer.size, MAX_BYTES_STICKER + 1 - out.size()))
+        if (n < 0) break
+        out.write(buffer, 0, n)
+    }
+    return out.toByteArray()
+}
+
+/** What a picture that moves is kept as, from its first bytes; null for the kinds kept still. */
+internal fun movingExtension(b: ByteArray): String? = when {
+    b.size >= 6 && String(b, 0, 4, Charsets.US_ASCII) == "GIF8" -> "gif"
+    b.size >= 12 && String(b, 0, 4, Charsets.US_ASCII) == "RIFF" && String(b, 8, 4, Charsets.US_ASCII) == "WEBP" -> "webp"
+    else -> null
 }

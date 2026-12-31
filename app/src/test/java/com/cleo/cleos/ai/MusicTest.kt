@@ -1,6 +1,8 @@
 package com.cleo.cleos.ai
 
 import com.cleo.cleos.data.AppSettings
+import com.cleo.cleos.data.saveSong
+import com.cleo.cleos.data.removeSong
 import com.cleo.cleos.data.decodeTools
 import com.cleo.cleos.data.encodeTools
 import kotlinx.coroutines.runBlocking
@@ -12,6 +14,44 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 
 class MusicTest {
+    @Test fun sharedNotesMergeAndSurviveSerialization() {
+        val song = sunny.sharedSong(10)
+        val saved = AppSettings().saveSong(1, song, "当时在下雨", false)
+            .saveSong(1, sunny.sharedSong(20), "一起听", true)
+            .saveSong(1, song, "", true)
+            .saveSong(2, song, "秘密", true)
+        val json = kotlinx.serialization.json.Json
+        val data = json.encodeToString(saved.playlists)
+        val restored = saved.copy(playlists = json.decodeFromString(data))
+        assertEquals(song.copy(mine = "当时在下雨", theirs = "一起听"), restored.playlists.getValue("1").single())
+        val removed = restored.removeSong(1, song.key)
+        assertNull(removed.playlists["1"])
+        assertEquals("秘密", removed.playlists.getValue("2").single().theirs)
+    }
+
+    @Test fun playlistToolChecksTrackAndScope() = runBlocking {
+        val source = object : MusicSource {
+            override fun allowed() = true
+            override fun now() = sunny
+            override fun control(action: MusicAction) = error("should not change playback")
+        }
+        var saved = AppSettings(tools = setOf(ToolGroup.Music))
+        val initial = saved
+        val box = ToolBox(unused(), unused(), unused(), music = source,
+            readPlaylist = { saved.playlists[it.toString()].orEmpty() }, saveTrack = { id, song, note ->
+            saved = saved.saveSong(id, song, note, true)
+        })
+        val save = ToolCall("a", "music_control", """{"action":"save","title":"晴天","note":"想留住夏天"}""")
+        box.run(save, saved, 0, 1)
+        box.run(save, AppSettings(), 1, 1)
+        box.run(ToolCall("b","music_control","""{"action":"save","title":"错了"}"""), saved, 1, 1)
+        assertTrue(saved.playlists.isEmpty())
+        box.run(save, saved, 1, 1)
+        val list = ToolCall("c", "music_control", """{"action":"list"}""")
+        assertTrue(box.run(list, initial, 1, 1).result.contains("想留住夏天"))
+        assertFalse(box.run(list, saved, 2, 2).result.contains("想留住夏天"))
+    }
+
     private val lrc = """
         [ti:晴天]
         [ar:周杰伦]

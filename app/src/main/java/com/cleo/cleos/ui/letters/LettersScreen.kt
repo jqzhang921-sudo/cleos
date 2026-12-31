@@ -73,8 +73,12 @@ fun LettersScreen(onBack: () -> Unit, onOpen: (Long) -> Unit) {
     var confirm by remember { mutableStateOf<LetterEntity?>(null) }
     val settings by c.settings.settings.collectAsStateWithLifecycle(AppSettings())
     val name = ta?.name?.trim()?.ifEmpty { null } ?: "TA"
-    var source by remember { mutableStateOf<String?>(null) }
+    var source by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable(ta?.id) { mutableStateOf<String?>(null) }
+    val instant = source == LetterEntity.INSTANT
+    val motion = systemMotionEnabled()
     val shown = Mailbox.shown(letters, now).filter { source == null || it.sourceType == source }
+    val months = remember(instant,shown) { if(instant) instantMonths(shown) else emptyMap() }
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -102,7 +106,8 @@ fun LettersScreen(onBack: () -> Unit, onOpen: (Long) -> Unit) {
                     source = sources[it]
                 }
             }
-            if (Mailbox.replyOnTheWay(letters, now)) {
+            ta?.let { owner -> item(key = "holiday") { HolidaySettings(owner, settings) } }
+            if (!instant && Mailbox.replyOnTheWay(letters, now)) {
                 item(key = "on-the-way") {
                     Notice(if (hasKey) "你的信寄出了，回信在路上。" else "你的信寄出了。${name}还没接上模型，接上了才回得了信。")
                 }
@@ -110,10 +115,21 @@ fun LettersScreen(onBack: () -> Unit, onOpen: (Long) -> Unit) {
             if (shown.isEmpty()) {
                 item(key = "empty") {
                     val own = if (ToolGroup.Letters in settings.tools) "$name 有时也会自己写来。" else ""
-                    Notice("还没有信。右上角写一封给$name，寄的时候可以选回信什么时候到。$own")
+                    Notice(if(instant) "从聊天里的「＋」写信，寄出和收到的信都会自动收在这里。" else "还没有信。右上角写一封给$name，寄的时候可以选回信什么时候到。$own")
                 }
             }
-            items(shown, key = { it.id }) { letter ->
+            items(if(instant) shown.filter { it.draft } else shown, key = { it.id }) { letter ->
+                if (letter.author == LetterEntity.AUTHOR_AI) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val stamp = Dates.chatStamp(letter.deliverAt ?: letter.createdAt)
+                        val subject = letter.title.ifBlank { "${name}的来信" }
+                        Text((if (letter.readAt == null) "● 未读 · " else "") + subject + " · " + stamp,
+                            color = if (letter.readAt == null) palette.accentContent else palette.contentSecondary,
+                            fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        LetterEnvelope(letter, name, onClick = { onOpen(letter.id) }, onLongClick = { confirm = letter })
+                    }
+                    return@items
+                }
                 GlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -136,7 +152,7 @@ fun LettersScreen(onBack: () -> Unit, onOpen: (Long) -> Unit) {
                             Spacer(Modifier.height(6.dp))
                             // One run of text: a letter's blank lines would leave the second preview line empty.
                             Text(
-                                if (letter.sourceType == LetterEntity.INSTANT && !letter.draft)
+                                if ((letter.sourceType == LetterEntity.INSTANT || letter.author == LetterEntity.AUTHOR_AI) && !letter.draft)
                                     letter.title.ifBlank { if (letter.author == LetterEntity.AUTHOR_AI && letter.readAt == null) "一封未拆开的信" else "点开信封阅读" }
                                 else letter.content.trim().replace(Regex("\\s+"), " ").ifEmpty { "（还没写）" },
                                 color = palette.content,
@@ -154,6 +170,8 @@ fun LettersScreen(onBack: () -> Unit, onOpen: (Long) -> Unit) {
                     }
                 }
             }
+            if(instant) instantStacks(months,expanded,{ expanded=if(expanded==it) null else it },
+                settings.userName.ifBlank { "我" },name,motion,onOpen,{ confirm=it })
         }
     }
 

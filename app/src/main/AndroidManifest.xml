@@ -33,12 +33,19 @@
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <!-- ReplyKeeper: a reply the person left before it came is finished instead of frozen. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- CallService: a call with a TA goes on with the screen off. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <!-- Resolve display names for launcher apps in usage results; no full installed-app permission. -->
     <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -67,8 +74,32 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".IncomingCallReceiver" android:exported="false" />
+        <receiver android:name=".focus.CoachStop" android:exported="false" />
+        <service android:name=".focus.CoachService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-confirmed timed focus session reminding the user when a chosen app comes to the foreground" />
+        </service>
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.chatcamera"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/chat_camera_paths" />
+        </provider>
         <activity android:name=".ui.settings.TransferScannerActivity" android:exported="false"
             android:screenOrientation="portrait" android:theme="@style/zxing_CaptureTheme" />
+        <service android:name=".summon.ScreenFrameService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <service android:name=".summon.SummonTile" android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:icon="@drawable/ic_summon" android:label="叫 TA">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <activity android:name=".summon.SummonActivity" android:exported="false"
+            android:excludeFromRecents="true" android:launchMode="singleTask"
+            android:taskAffinity="com.cleo.cleos.summon"
+            android:windowSoftInputMode="adjustResize" android:theme="@style/Theme.Cleos.Summon" />
         <activity android:name=".IncomingCallActivity" android:exported="false"
             android:excludeFromRecents="true" android:launchMode="singleTop" />
 

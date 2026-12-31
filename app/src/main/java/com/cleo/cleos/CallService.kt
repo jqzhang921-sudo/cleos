@@ -21,6 +21,22 @@ class CallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val container = (application as CleosApp).container
+        if (intent?.action == ACTION_RESUME) {
+            val session = intent.data?.lastPathSegment?.toLongOrNull()
+            val resumed = when {
+                container.calls.state.value?.let { it.session == session && it.needsResume &&
+                    it.phase != com.cleo.cleos.ai.CallPhase.Ended } == true -> container.calls.resumeAudio()
+                container.groupCalls.state.value?.let { it.session == session && it.needsResume &&
+                    !it.hangUpRequested && it.phase != com.cleo.cleos.ai.CallPhase.Ended } == true -> container.groupCalls.resumeAudio()
+                else -> {
+                    if (container.calls.state.value == null && container.groupCalls.state.value == null) stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+            }
+            if (!resumed) android.widget.Toast.makeText(this, "暂时无法恢复，请暂停其他音频再试",
+                android.widget.Toast.LENGTH_SHORT).show()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_HANG_UP) {
             container.calls.hangUp()
             container.groupCalls.hangUp()
@@ -54,6 +70,7 @@ class CallService : Service() {
 
     companion object {
         private const val ID = 8
+        private const val ACTION_RESUME = "com.cleo.cleos.RESUME_AUDIO"
         private const val ACTION_HANG_UP = "com.cleo.cleos.HANG_UP"
 
         fun start(context: Context) {
@@ -86,8 +103,14 @@ class CallService : Service() {
                 Intent(context, CallService::class.java).setAction(ACTION_HANG_UP),
                 PendingIntent.FLAG_IMMUTABLE,
             )
+            val paused = groupCall?.takeIf { it.needsResume }?.session ?: call?.takeIf { it.needsResume }?.session
+            val resume = paused?.let {
+                PendingIntent.getService(context, 1, Intent(context, CallService::class.java)
+                    .setAction(ACTION_RESUME).setData(android.net.Uri.parse("cleos://resume-call/$it")),
+                    PendingIntent.FLAG_IMMUTABLE)
+            }
             return container.notifier.calling(groupCall?.title ?: call?.name?.ifEmpty { null } ?: "TA",
-                groupCall?.answeredAt ?: call?.answeredAt, hangUp)
+                groupCall?.answeredAt ?: call?.answeredAt, hangUp, resume)
         }
     }
 }

@@ -48,8 +48,15 @@ object MemoryRules {
             c.id>0 && c.companionId in owners && c.actor in setOf("ai","user","organizer") &&
                 c.state in setOf("pending","applied","undone","rejected","review") &&
                 c.reason.length<=500 && c.createdAt>=0 && c.action in setOf("remember","update","manual","merge","review") &&
-                runCatching { (decode(c.beforeRows)+decode(c.afterRows)).all { it.id>0 && it.companionId==c.companionId && valid(it) } &&
-                    decode(c.beforeRows).size<=5 && decode(c.afterRows).size<=5 }.getOrDefault(false)
+                runCatching {
+                    val before = decode(c.beforeRows)
+                    val after = decode(c.afterRows)
+                    val proposedImport = c.actor == "organizer" && c.action == "remember" && before.isEmpty() &&
+                        c.state in setOf("pending", "rejected") && after.all { it.id == 0L && it.source == MemoryEntity.SOURCE_IMPORT }
+                    before.size <= 5 && after.size <= 5 && (before + after).all {
+                        (it.id > 0 || proposedImport) && it.companionId == c.companionId && valid(it)
+                    }
+                }.getOrDefault(false)
         } && changes.groupBy { it.companionId }.values.all { it.size<=100 }) { "记忆变更记录无效" }
         require(blocks.map { it.companionId to it.factHash }.distinct().size==blocks.size && blocks.all {
             it.companionId in owners && it.createdAt>=0 && it.factHash.matches(Regex("[0-9a-f]{64}"))

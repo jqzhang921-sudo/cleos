@@ -80,7 +80,7 @@ object GroupChatRules {
             ${if (mentioned.isEmpty()) "本轮按顺序轮到你回复。" else "本轮用户明确点名了成员 ${mentioned.joinToString()}；现在轮到你回复。"}
             ${if (interjection) "这次是伙伴顺势邀请你补充，前面的回复已经发出。结合大家实际说过的话，简短补充一两句，不重复已有答案，不替邀请者说话；你不能再邀请其他人继续。" else ""}
             ${if (tools.any { it.name == GroupInterjectionRules.TOOL }) "有适合其他伙伴的新话题时，可以用 invite_group_member 邀请候选中的一位接话，也可以不邀请；不要为了凑人数每轮邀请。只在你成功结束回复后才会安排，不声称对方已经回答，不把单纯提到名字当成已经邀请。" else "没有接话邀请工具，不得声称已点名、安排其他成员发言或后台自行互聊。"}
-            按自己的语气直接回复，控制篇幅，不编造未经查证的现实经历或新闻。
+            按自己的语气直接回复。群聊日常每人只接一两个短句，尽量在 60 字以内，不复述前文，不逐条总结。遵守角色和用户指定的短句要求；用户要详细解答或任务需要完整内容时再展开。不编造未经查证的现实经历或新闻。
         """.trimIndent()
         val messages = mutableListOf(ApiMessage("system", system))
         val personal = GroupPrivateMemories.context(group.id, ta.id, members, privateMemories,

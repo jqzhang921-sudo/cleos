@@ -8,8 +8,10 @@ data class TranslationKey(val group: Boolean, val id: Long)
 object MessageTranslationRules {
     const val MAX_SOURCE = 12_000
     const val MAX_TRANSLATION = 24_000
+    const val DEFAULT_LANGUAGE = "zh-CN"
     val languages = linkedMapOf("zh-CN" to "简体中文", "zh-TW" to "繁體中文", "en" to "英语", "ja" to "日语", "ko" to "韩语",
         "fr" to "法语", "es" to "西班牙语", "de" to "德语", "ru" to "俄语", "pt" to "葡萄牙语")
+    fun language(value: String?): String = value?.takeIf(languages::containsKey) ?: DEFAULT_LANGUAGE
     fun source(message: MessageEntity): String? = if (message.id > 0 && message.role == "assistant" && message.error == null &&
         message.call == null && message.feedShare == null) words(message.content) else null
     fun source(message: GroupMessageEntity): String? = if (message.id > 0 && message.role == "assistant" && message.status == "sent" &&

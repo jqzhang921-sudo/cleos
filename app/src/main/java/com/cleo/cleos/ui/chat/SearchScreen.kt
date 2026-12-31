@@ -109,14 +109,13 @@ fun SearchScreen(onBack: () -> Unit, onFound: () -> Unit) {
     val focus = remember { FocusRequester() }
     val zone = remember { ZoneId.systemDefault() }
 
-    val taName = ta?.name?.trim().orEmpty().ifEmpty { "TA" }
+    val taName = ta?.let { com.cleo.cleos.data.ChatNames.display(settings, it) }?.trim().orEmpty().ifEmpty { "TA" }
     val myName = settings?.userName?.trim().orEmpty().ifEmpty { "我" }
     val titles = remember(conversations) { conversations.associate { it.id to it.title } }
 
     fun open(m: MessageEntity) {
         scope.launch {
             c.chat.show(m)
-            c.opening.value = com.cleo.cleos.Opening.Chat(m.conversationId)
             onFound()
         }
     }
@@ -135,7 +134,10 @@ fun SearchScreen(onBack: () -> Unit, onFound: () -> Unit) {
         val id = ta?.id ?: return@LaunchedEffect
         if (byDate && days == null) days = ChatSearch.days(c.db.messages().saidTimes(id), zone)
     }
-    LaunchedEffect(byDate) { if (!byDate) runCatching { focus.requestFocus() } }
+    // Don't measure the restored list against only the search header while Room is loading.
+    var restoring by remember { mutableStateOf(query.isNotBlank() && !byDate) }
+    LaunchedEffect(results) { if (results != null) restoring = false }
+    LaunchedEffect(byDate) { if (!byDate && !restoring && query.isBlank()) runCatching { focus.requestFocus() } }
     BackHandler(enabled = byDate) { byDate = false }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -165,13 +167,14 @@ fun SearchScreen(onBack: () -> Unit, onFound: () -> Unit) {
                         val from = day.atStartOfDay(zone).toInstant().toEpochMilli()
                         val to = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
                         c.db.messages().firstSaidBetween(id, from, to)?.let {
-                            c.chat.show(it); c.opening.value = com.cleo.cleos.Opening.Chat(it.conversationId); onFound()
+                            c.chat.show(it); onFound()
                         }
                     }
                 },
             )
             return@GlassPage
         }
+        if (restoring && results == null) return@GlassPage
         LazyColumn(
             modifier = Modifier.fillMaxSize().fadeUnderTopBar(statusTop + TopBarHeight),
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = statusTop + TopBarHeight + 10.dp, bottom = navBottom + 24.dp),
@@ -305,7 +308,13 @@ private fun DayPicker(days: Set<LocalDate>?, today: LocalDate, top: Dp, bottom: 
         generateSequence(first) { it.plusMonths(1) }.takeWhile { !it.isAfter(YearMonth.from(today)) }.toList()
     }
     val state = rememberLazyListState()
-    LaunchedEffect(months.size, days != null) { if (days != null && months.isNotEmpty()) state.scrollToItem(months.lastIndex) }
+    var positioned by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(months.size, days != null) {
+        if (!positioned && days != null && months.isNotEmpty()) {
+            state.scrollToItem(months.lastIndex)
+            positioned = true
+        }
+    }
     Column(Modifier.fillMaxSize().padding(top = top)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
             listOf("日", "一", "二", "三", "四", "五", "六").forEach {

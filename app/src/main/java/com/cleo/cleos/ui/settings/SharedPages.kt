@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.settings
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -39,6 +40,7 @@ import com.cleo.cleos.ai.PhoneCalendar
 import com.cleo.cleos.ai.PhoneLocation
 import com.cleo.cleos.ai.PhoneMusic
 import com.cleo.cleos.ai.Speech
+import com.cleo.cleos.ai.QwenCloud
 import com.cleo.cleos.ai.TaVoices
 import com.cleo.cleos.ai.ToolGroup
 import com.cleo.cleos.ai.VoiceOption
@@ -91,7 +93,7 @@ internal fun AbilitiesPage(vm: SettingsViewModel, onOpenVoice: () -> Unit) {
     }
 
     Section(null) {
-        Text(
+        ExpandableHint(
             "在聊天里说一声，TA 就能去做。模型要支持工具调用（function calling）；不支持的会自动不带工具，聊天照常。",
             color = palette.contentSecondary,
             fontSize = 12.sp,
@@ -99,6 +101,7 @@ internal fun AbilitiesPage(vm: SettingsViewModel, onOpenVoice: () -> Unit) {
         )
     }
 
+    ToolPermissionGuide()
     ListCard("聊天时") {
         ExplainedSwitch(
             "找照片",
@@ -118,7 +121,7 @@ internal fun AbilitiesPage(vm: SettingsViewModel, onOpenVoice: () -> Unit) {
                     }
                 }
             }
-            Text(if (settings.photoLibrary == PhotoLibrary.WordPress)
+            ExpandableHint(if (settings.photoLibrary == PhotoLibrary.WordPress)
                 "无需 Key，可尝试直连。优先清晰预览，加载失败会注明并换成小图；英文关键词更容易找到。连接效果取决于网络。"
                 else "图库内容更丰富；部分网络需要代理。也可以切换到 WordPress 照片库试试。",
                 color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
@@ -127,6 +130,15 @@ internal fun AbilitiesPage(vm: SettingsViewModel, onOpenVoice: () -> Unit) {
             }
             vm.photoResult?.let { Text(it, color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp) }
         }
+        RowDivider(inset = 0.dp)
+        ImageGenerationSection(vm, settings.imageGeneration, on(ToolGroup.GenerateImage))
+        RowDivider(inset = 0.dp)
+        ExplainedSwitch(
+            "自主收发红包",
+            "普通私聊中，TA 可以自己发红包或领取",
+            "你发出红包后，TA 可以在回复时决定是否收下。聊天聊到庆祝或回礼时，TA 也可以用自己的虚拟币发红包。需要聊天模型支持工具调用，金额会计入现有虚拟币余额。",
+            on(ToolGroup.WalletGifts),
+        ) { vm.setTool(ToolGroup.WalletGifts, it) }
         RowDivider(inset = 0.dp)
         ExplainedSwitch(
             "看朋友圈",
@@ -192,9 +204,10 @@ internal fun AbilitiesPage(vm: SettingsViewModel, onOpenVoice: () -> Unit) {
         ExplainedSwitch(
             "记忆",
             "记下关于你和它自己的事，下次还知道",
-            "TA 会自己记下关于你的事和它自己的事，下次还知道。在主页「记忆」里能看、能改、能钉住。开启后，书房阅读也会带上这位 TA 的少量相关读书偏好与记忆摘要，不携带整段聊天或记忆详情。",
+            "TA 会记下关于你们的事。普通私聊会选取相关记忆，换窗后会在本机查同一位 TA 的其他私聊，只给当前模型带上少量匹配的原话。在主页「记忆」里能查看、编辑和钉住话题。书房阅读会带上少量相关的读书偏好。",
             on(ToolGroup.Memory),
         ) { vm.setTool(ToolGroup.Memory, it) }
+        if (on(ToolGroup.Memory)) MemoryEmbeddingSection(settings.memoryEmbedding)
         RowDivider(inset = 0.dp)
         ExplainedSwitch(
             "查设定",
@@ -236,7 +249,24 @@ internal fun AbilitiesPage(vm: SettingsViewModel, onOpenVoice: () -> Unit) {
         }
     }
 
+    ListCard("灵感") {
+        ExplainedSwitch("互动回复", "造物、互动图表和快捷回复",
+            "私聊可以对 TA 说「用造物做一个小游戏」。点开作品才会运行生成的网页，请勿输入隐私信息。点「一起选」会把选项作为回复发给 TA。其他卡片可翻牌、拖动或试玩，预览并确认后才发送结果，不会直接写入待办或动用钱包。关掉后以文字显示。",
+            settings.inspirationEnabled) { vm.setInspiration(it) }
+    }
+
+    ListCard("叫 TA") {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Text("下拉控制中心，随时和当前 TA 聊几句。第一次会先确认分享范围，随时可以在这里调整。",
+                color = palette.contentSecondary, fontSize = 13.sp)
+            Row {
+                TextButton(onClick = { com.cleo.cleos.summon.addSummonTile(context) }) { Text("添加快捷按钮") }
+                TextButton(onClick = { context.startActivity(com.cleo.cleos.summon.summonIntent(context, false)) }) { Text("预览与设置") }
+            }
+        }
+    }
     PhoneStatusSection(vm, settings)
+    CoachSection()
 
     ListCard("用手机") {
         ExplainedSwitch("查天气", "用 open-meteo 查，不需要 Key", null, on(ToolGroup.Weather)) { vm.setTool(ToolGroup.Weather, it) }
@@ -305,6 +335,29 @@ internal fun AbilitiesPage(vm: SettingsViewModel, onOpenVoice: () -> Unit) {
             vm.setTool(ToolGroup.Music, turnOn)
             if (turnOn && !PhoneMusic.allowed(context)) openMusicAccess()
         }
+        if (on(ToolGroup.Music)) tas.firstOrNull { it.id == vm.companionId }?.let { ta ->
+            val key = com.cleo.cleos.data.ChatNames.key(ta)
+            val minutes = settings.quietListening[key] ?: 0
+            RowDivider(inset = 0.dp)
+            ExplainedSwitch(
+                "安静地一起听",
+                "只和${ta.name.ifBlank { "这位 TA" }} · 不聊天也能收藏和留言",
+                "选中这位 TA 时，播放满 30 秒后，可能把歌名、歌手和当前一句歌词发给 TA 的模型，会产生 API 用量。" +
+                    "TA 可以安静听、收藏留言，或在允许主动消息时说一句。遵守安静时段，后台被系统关闭后会暂停。",
+                minutes > 0,
+            ) { enabled ->
+                vm.setQuietListening(key, if (enabled) 30 else 0)
+                if (enabled && !PhoneMusic.allowed(context)) openMusicAccess()
+            }
+            if (minutes > 0) Under {
+                Text("两次唤醒至少间隔 · 每天最多 12 次", color = palette.contentSecondary, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (value in listOf(10, 30, 60)) {
+                        Chip("${value} 分钟", selected = minutes == value) { vm.setQuietListening(key, value) }
+                    }
+                }
+            }
+        }
         if (on(ToolGroup.Music) && !musicAllowed) {
             Under {
                 // Android 13 on greys the switch out for apps installed from a downloaded apk
@@ -335,7 +388,7 @@ internal fun AbilitiesPage(vm: SettingsViewModel, onOpenVoice: () -> Unit) {
 
 /** What belongs to the switch above: a field, a warning, a slider; kept off the line below it. */
 @Composable
-private fun Under(content: @Composable () -> Unit) {
+internal fun Under(content: @Composable () -> Unit) {
     Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
 }
 
@@ -349,7 +402,7 @@ internal fun VoicePage(vm: SettingsViewModel) {
     tas.firstOrNull { it.id == vm.companionId }?.let { TaVoiceSection(it, settings) }
 
     Section("共用平台与默认音色") {
-        Text(
+        ExpandableHint(
             "所有 TA 共用的平台、Key 和默认音色。没有单独设置音色的 TA 使用这里的选择。",
             color = palette.contentSecondary,
             fontSize = 12.sp,
@@ -400,20 +453,20 @@ internal fun VoicePage(vm: SettingsViewModel) {
 @Composable
 private fun VoicePanel(vm: SettingsViewModel, service: VoiceService, hasKey: Boolean) {
     val palette = LocalGlassPalette.current
-    fun hint(text: String): @Composable () -> Unit = { Text(text, color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp) }
     when (service) {
-        VoiceService.SiliconFlow -> hint("Key 在硅基流动控制台的「API 密钥」里建。聊天或转文字用的也是硅基流动的话，Key 已经有了。")()
+        VoiceService.SiliconFlow -> ExpandableHint("Key 在硅基流动控制台的「API 密钥」里建。聊天或转文字用的也是硅基流动的话，Key 已经有了。")
         VoiceService.MiniMax -> {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Chip("国内版", selected = !vm.minimaxGlobal) { vm.setMinimaxSite(false) }
                 Chip("国际版", selected = vm.minimaxGlobal) { vm.setMinimaxSite(true) }
             }
-            hint("国内版和国际版是两个网站，Key 不通用。Key 在 MiniMax 开放平台的「接口密钥」里建，账号要先实名认证。")()
+            ExpandableHint("国内版和国际版是两个网站，Key 不通用。Key 在 MiniMax 开放平台的「接口密钥」里建，账号要先实名认证。")
         }
-        VoiceService.Mossland -> hint("Key 在 Moss 开放平台（platform.mosi.cn）的 API Keys 里建。")()
-        VoiceService.ElevenLabs -> hint("Key 在 ElevenLabs 的 Profile → API Keys 里建。填好 Key 可以点「列出我的声音」挑，不用自己找 Voice ID。")()
-        VoiceService.OpenAI -> hint("国内网络连不上 OpenAI，要能访问它才行。")()
-        VoiceService.Other -> hint("别的平台只要兼容 OpenAI 的语音接口（/audio/speech）也能用，比如一些中转站：填地址、模型和声音。")()
+        VoiceService.Mossland -> ExpandableHint("Key 在 Moss 开放平台（platform.mosi.cn）的 API Keys 里建。")
+        VoiceService.DeepSeek -> ExpandableHint("共用 DeepSeek 官方聊天接口的 Key。合成时会把要朗读的文字发给 DeepSeek，按字符计费。")
+        VoiceService.ElevenLabs -> ExpandableHint("Key 在 ElevenLabs 的 Profile → API Keys 里建。填好 Key 可以点「列出我的声音」挑，不用自己找 Voice ID。")
+        VoiceService.OpenAI -> ExpandableHint("国内网络连不上 OpenAI，要能访问它才行。")
+        VoiceService.Other -> ExpandableHint("这里可以用千问云配音，也可以填兼容 /audio/speech 的服务。")
     }
 
     // The voices: tap one; or, where the service can say, list all it has.
@@ -438,11 +491,12 @@ private fun VoicePanel(vm: SettingsViewModel, service: VoiceService, hasKey: Boo
             Field("模型（不填就是 ${Speech.ELEVENLABS_MODEL}）", vm.elevenModel, { vm.elevenModel = it })
         }
         VoiceService.Other -> {
+            QwenSpeechPresets(vm)
             Field("接口地址", vm.speechBaseUrl, { vm.speechBaseUrl = it }, keyboardType = KeyboardType.Uri)
             Field("模型", vm.speechModel, { vm.speechModel = it })
             Field("声音", vm.speechVoice, { vm.speechVoice = it })
         }
-        VoiceService.OpenAI -> Unit
+        VoiceService.OpenAI, VoiceService.DeepSeek -> Unit
     }
 
     SecretKeyField(
@@ -462,6 +516,42 @@ private fun VoicePanel(vm: SettingsViewModel, service: VoiceService, hasKey: Boo
             vm.closeVoiceList()
         }, onDismiss = vm::closeVoiceList)
     }
+}
+
+@Composable
+private fun QwenSpeechPresets(vm: SettingsViewModel) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("千问 · 新加坡" to QwenCloud.SINGAPORE, "千问 · 北京" to QwenCloud.BEIJING).forEach { (label, base) ->
+            val selected = vm.speechBaseUrl.trim().trimEnd('/') == base
+            Chip(label, selected = selected) {
+                if (!selected) {
+                    val wasQwen = QwenCloud.chatBase(vm.speechBaseUrl) != null
+                    vm.speechKeyInput = ""
+                    vm.speechBaseUrl = base
+                    if (!wasQwen) {
+                        vm.speechModel = QwenCloud.TTS
+                        vm.speechVoice = QwenCloud.DEFAULT_VOICE
+                    }
+                }
+            }
+        }
+    }
+    if (QwenCloud.realtimeHost(vm.speechBaseUrl) == null) return
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(
+            Triple("Qwen3 TTS Flash", QwenCloud.TTS, QwenCloud.DEFAULT_VOICE),
+            Triple("Qwen Audio 3.1 Flash", QwenCloud.AUDIO_TTS, QwenCloud.AUDIO_DEFAULT_VOICE),
+            Triple("Qwen Audio 3.1 Plus", QwenCloud.AUDIO_TTS_PLUS, QwenCloud.AUDIO_DEFAULT_VOICE),
+        ).forEach { (label, model, voice) ->
+            Chip(label, selected = vm.speechModel == model) {
+                if (vm.speechModel != model) {
+                    vm.speechModel = model
+                    vm.speechVoice = voice
+                }
+            }
+        }
+    }
+    ExpandableHint("同地域、同地址的聊天或转写 Key 可以共用。换音色时，填当前模型在该地域支持的音色 ID。")
 }
 
 /** Every voice a service has, to search by name and tap. */
@@ -509,7 +599,7 @@ internal fun McpPage(vm: SettingsViewModel, onOpenMcp: (String) -> Unit) {
     val palette = LocalGlassPalette.current
     val servers by vm.mcpServers.collectAsStateWithLifecycle()
     Section("接上的服务") {
-        Text(
+        ExpandableHint(
             "接上 MCP 服务，TA 就能用它们的工具，比如点咖啡、查路线。只支持 Streamable HTTP 的地址，电脑上 stdio 那种接不了。" +
                 "地址和 Token 加密存在这台手机上，不进备份。",
             color = palette.contentSecondary,

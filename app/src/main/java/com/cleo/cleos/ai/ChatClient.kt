@@ -1,18 +1,22 @@
 package com.cleo.cleos.ai
 
 import android.util.Log
+import com.cleo.cleos.data.ThoughtSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -50,10 +54,22 @@ data class ApiMessage(
     val spoken: Boolean = false,
     /** An assistant message that quoted one of the person's: the words, for the send_message it was. Not sent. */
     val quoted: String? = null,
+    /** WAV audio parts in the selected provider’s wire format. */
+    val inputAudio: List<String> = emptyList(),
+    val inputVideo: List<String> = emptyList(),
+    val serverSearchCalls: JsonArray? = null,
 )
 
 /** Where to send a conversation. [baseUrl] may or may not already end in /chat/completions. */
-data class ApiEndpoint(val baseUrl: String, val apiKey: String, val model: String) {
+data class ApiEndpoint(
+    val baseUrl: String,
+    val apiKey: String,
+    val model: String,
+    val chatGptProfileId: String? = null,
+    val requestSummary: Boolean = false,
+    val answerExplanation: Boolean = false,
+    val deepSeekWebSearch: Boolean = false,
+) {
     /** The address as written, with the one trailing thing people leave on taken off. */
     private val base: String get() = baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions")
 
@@ -93,7 +109,11 @@ sealed interface ChatEvent {
      * [sendBack]: it came as reasoning_content, which the provider wants back while the same
      * turn is still calling tools; thinking found anywhere else is only shown.
      */
-    data class Reasoning(val text: String, val sendBack: Boolean = true) : ChatEvent
+    data class Reasoning(
+        val text: String,
+        val sendBack: Boolean = true,
+        val source: ThoughtSource = ThoughtSource.Thinking,
+    ) : ChatEvent
 
     /** The tool calls the reply ended with. Sent once, after everything else. */
     data class ToolCalls(val calls: List<ToolCall>) : ChatEvent
@@ -134,6 +154,8 @@ class ChatException(
     val rejectedSchemaKeyword: String? = null,
     /** A transient transport failure, never an HTTP refusal, TLS failure or permission denial. */
     val retryableNetwork: Boolean = false,
+    /** The provider's message and identifiers for clients that show a separate diagnostic. */
+    val responseDetail: String? = null,
 ) : Exception(message), EndpointFailure
 
 /** Whether [code] is one of the two that say the path itself is not there. */
@@ -221,11 +243,13 @@ internal object AddressMemory {
  * both halves of such a line, which shows up as characters missing from the middle of
  * long replies. readUtf8Line() waits for the whole line.
  */
-class ChatClient(
+class ChatClient internal constructor(
     private val http: OkHttpClient,
     private val diagnostic: (String) -> Unit = { Log.i("CleosTools", it) },
     private val prepare: suspend (Request, String) -> Request = { request, _ -> request },
+    private val chatGpt: ChatGptResponses? = null,
 ) {
+    private val geminiMediaHttp by lazy { http.newBuilder().followRedirects(false).followSslRedirects(false).build() }
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
@@ -236,6 +260,19 @@ class ChatClient(
 
     /** Endpoints that turned down stream_options (asking for token counts), in this run of the app. */
     private val refusesUsage = ConcurrentHashMap.newKeySet<String>()
+
+    internal suspend fun endpoint(
+        baseUrl: String,
+        model: String,
+        secrets: com.cleo.cleos.data.SecretStore,
+    ): ApiEndpoint? {
+        if (baseUrl == CHATGPT_ROUTE) {
+            val profile = chatGpt?.readyProfileId() ?: return null
+            return ApiEndpoint(baseUrl, "", model, chatGptProfileId = profile)
+        }
+        val key = secrets.key(baseUrl)?.takeIf { it.isNotBlank() } ?: return null
+        return ApiEndpoint(baseUrl, key, model)
+    }
 
     /**
      * [thinking]: ask the model to think first (see [requestBody]). Without it, a model that thinks
@@ -248,21 +285,41 @@ class ChatClient(
         messages: List<ApiMessage>,
         tools: List<ToolSpec> = emptyList(),
         thinking: Boolean = false,
+        onWebSearch: (DeepSeekSearchResult) -> Unit = {},
         /** What the request cost, when the service reports it: called once, after the reply has been read. */
         onUsage: (com.cleo.cleos.data.UsageStep) -> Unit = {},
+    ): Flow<ChatEvent> {
+        val requestMessages = if (endpoint.answerExplanation) AnswerExplanation.request(messages) else messages
+        val events = if (endpoint.baseUrl == CHATGPT_ROUTE) {
+            val provider = chatGpt ?: throw ChatException("这版 Cleos 未启用 ChatGPT 登录。")
+            provider.stream(endpoint, requestMessages, tools, onUsage)
+        } else if (requestMessages.any { it.inputVideo.isNotEmpty() } &&
+            NativeModel.forChat(endpoint.baseUrl, endpoint.model) == NativeModel.Gemini
+        ) {
+            streamGeminiVideo(geminiMediaHttp, endpoint, requestMessages, tools, onUsage)
+        } else {
+            streamCompletions(endpoint, requestMessages, tools, thinking, onWebSearch, onUsage)
+        }
+        val displayEvents = if (endpoint.requestSummary) events else events.filter {
+            it !is ChatEvent.Reasoning || it.source != ThoughtSource.ProviderSummary
+        }
+        return if (endpoint.answerExplanation) AnswerExplanation.extract(displayEvents) else displayEvents
+    }
+
+    private fun streamCompletions(
+        endpoint: ApiEndpoint,
+        messages: List<ApiMessage>,
+        tools: List<ToolSpec>,
+        thinking: Boolean,
+        onWebSearch: (DeepSeekSearchResult) -> Unit,
+        onUsage: (com.cleo.cleos.data.UsageStep) -> Unit,
     ): Flow<ChatEvent> = callbackFlow {
         val requestId = java.util.UUID.randomUUID().toString()
         fun trace(metadata: String) = diagnostic("requestId=$requestId $metadata")
         val key = endpoint.chatUrl + "|" + endpoint.model
         val always = Thinking.thinksAlways(endpoint.model)
         var requestTools = tools
-        suspend fun request(to: ApiEndpoint, off: Boolean): Call {
-            val body = requestBody(
-                to.model, messages, requestTools,
-                thinking = if (thinking) true else if (off && !always) false else null,
-                effort = if (off && always) Thinking.LITTLE else null,
-                includeUsage = key !in refusesUsage,
-            )
+        suspend fun request(to: ApiEndpoint, body: JsonObject): Call {
             trace("route=${com.cleo.cleos.diagnostics.ToolDiagnosticStore.fingerprint(to.chatUrl)} " + ChatCompatibility.diagnostic(body))
             return http.newCall(
             prepare(Request.Builder()
@@ -284,23 +341,36 @@ class ChatClient(
             suspend fun sendFrom(to: ApiEndpoint, off: Boolean) {
                 if (!isActive) return
                 var schemaRetried = false
+                var thinkingBudget: Int? = null
                 suspend fun execute(disableThinking: Boolean): okhttp3.Response {
                     while (true) {
                         if (!isActive) throw kotlinx.coroutines.CancellationException()
-                        val c = request(to, disableThinking)
+                        val body = requestBody(
+                            to.model, messages, requestTools,
+                            thinking = if (thinking) true else if (disableThinking && !always) false else null,
+                            effort = if (disableThinking && always) Thinking.LITTLE else null,
+                            includeUsage = key !in refusesUsage,
+                            thinkingBudget = thinkingBudget,
+                            deepSeekWebSearch = to.deepSeekWebSearch && DeepSeekWebSearch.available(to.baseUrl, to.model),
+                        )
+                        val c = request(to, body)
                         call = c
                         val answer = c.execute()
                         if (!answer.isSuccessful) {
                             var refusedText = ""
                             val failure = answer.use {
-                                val body = it.body.string()
-                                refusedText = body
-                                val sent = requestBody(to.model, messages, requestTools,
-                                    thinking = if (thinking) true else if (disableThinking && !always) false else null,
-                                    effort = if (disableThinking && always) Thinking.LITTLE else null,
-                                    includeUsage = key !in refusesUsage)
-                                trace(ChatCompatibility.diagnostic(sent, it.code, body))
-                                httpFailure(it.code, body)
+                                val errorBody = it.body.string()
+                                refusedText = errorBody
+                                trace(ChatCompatibility.diagnostic(body, it.code, errorBody))
+                                httpFailure(it.code, errorBody, it.header("x-request-id") ?: it.header("request-id")
+                                    ?: it.header("x-dashscope-request-id"))
+                            }
+                            if (thinking && thinkingBudget == null && failure.status == 400 &&
+                                ChatCompatibility.requiresMinimumThinkingBudget(failure.message.orEmpty())
+                            ) {
+                                thinkingBudget = ChatCompatibility.MINIMUM_THINKING_BUDGET
+                                trace("thinkingRetry=with_minimum_budget")
+                                continue
                             }
                             // A service that doesn't take stream_options: asked again without it,
                             // and not told again this run. Its replies then show no token counts
@@ -328,13 +398,21 @@ class ChatClient(
                 val answer = try {
                     execute(off)
                 } catch (e: ChatException) {
-                    if (!off || e.status !in REFUSED || e.rejectedFeature != RequestFeature.Thinking) throw e
+                    // Some gateways translate thinking.type=disabled to enable_thinking=false.
+                    // Let the service choose its required default without forcing a paid thinking tier.
+                    val mandatory = e.status == 400 && ChatCompatibility.requiresThinking(e.message.orEmpty())
+                    if (!off || e.status !in REFUSED || (!mandatory && e.rejectedFeature != RequestFeature.Thinking)) throw e
                     refusesOff += key
                     execute(disableThinking = false)
                 }
                 answer.use { response ->
                     val source = response.body.source()
-                    val parser = StreamParser()
+                    val parser = StreamParser(
+                        readsUsdCost = response.request.url.isHttps && response.request.url.host == "openrouter.ai",
+                        readsDeepSeekSearch = to.deepSeekWebSearch && DeepSeekWebSearch.available(to.baseUrl, to.model),
+                        filtersDeepSeekToolMarkup = response.request.url.host == "api.deepseek.com" ||
+                            to.model.trim().substringAfterLast('/').startsWith("deepseek-", ignoreCase = true),
+                    )
                     // What isn't a `data:` line is kept (a little of it): if the answer turns out not to be a stream at all, it is the answer.
                     val stray = StringBuilder()
                     var streamed = false
@@ -351,9 +429,10 @@ class ChatClient(
                             if (data == "[DONE]") break
                             for (event in parser.feed(data)) send(event)
                         }
-                        if (!streamed) for (event in parser.wholeReply(stray.toString())) send(event)
-                        for (event in parser.finish()) send(event)
+                        val tail = if (streamed) parser.finish() else parser.wholeReply(stray.toString())
+                        for (event in tail) send(event)
                         parser.usage?.let(onUsage)
+                        parser.webSearchResult()?.let(onWebSearch)
                         val calls = parser.toolCalls()
                         trace("event=response status=${response.code} calls=${calls.size} streamed=$streamed names=${calls.take(40).joinToString(",") { com.cleo.cleos.diagnostics.ToolDiagnosticStore.label(it.name) }}")
                         calls.takeIf { it.isNotEmpty() }?.let { send(ChatEvent.ToolCalls(it)) }
@@ -475,7 +554,7 @@ class ChatClient(
      * A non-2xx answer, worded for the person. 404 and 405 are the two that say the path
      * itself is not there, which is what [atRightAddress] is allowed to answer with a second try.
      */
-    private fun httpFailure(code: Int, body: String) = ChatException(
+    private fun httpFailure(code: Int, body: String, requestId: String? = null) = ChatException(
         describeHttpError(code, body),
         code,
         wrongEndpoint = noSuchPath(code),
@@ -484,6 +563,7 @@ class ChatClient(
         serviceSpoke = complainedIn(body),
         rejectedFeature = ChatCompatibility.rejectedFeature(body),
         rejectedSchemaKeyword = ToolSchemaCompatibility.rejectedKeyword(body),
+        responseDetail = chatResponseDetail(body, requestId),
     )
 
     /** Whether [body] is JSON with the service's own complaint in it. */
@@ -522,6 +602,32 @@ class ChatClient(
         /** How much of an answer that isn't a stream is kept to be read as one (characters). */
         const val STRAY_MAX = 200_000
     }
+}
+
+/** Read the diagnostic fields without putting the whole provider response in a chat notice. */
+internal fun chatResponseDetail(body: String, requestId: String?): String {
+    val root = runCatching { Json.parseToJsonElement(body) }.getOrNull()
+    val objectBody = root as? JsonObject
+    val error = objectBody?.get("error")
+    val fields = error as? JsonObject
+    fun value(obj: JsonObject?, key: String): String? =
+        (obj?.get(key) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    val message = value(fields, "message") ?: value(fields, "msg")
+        ?: (error as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?: value(objectBody, "message") ?: value(objectBody, "detail")
+        ?: (root as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?: body.trim().takeIf { root == null && !it.startsWith("<") }
+    val code = value(fields, "code") ?: value(objectBody, "code")
+    val type = value(fields, "type") ?: value(objectBody, "type")
+    val trace = requestId?.takeIf { it.isNotBlank() }
+        ?: value(objectBody, "request_id") ?: value(fields, "request_id") ?: value(objectBody, "requestId")
+    val identifier = Regex("[A-Za-z0-9_.:/-]{1,160}")
+    return buildList {
+        message?.takeIf { it.isNotBlank() }?.let { add(it) }
+        code?.takeIf(identifier::matches)?.let { add("错误码 ${it}") }
+        type?.takeIf { it != code && identifier.matches(it) }?.let { add("错误类型 ${it}") }
+        trace?.takeIf(identifier::matches)?.let { add("请求 ID ${it}") }
+    }.joinToString("\n")
 }
 
 /**
@@ -617,18 +723,26 @@ internal fun requestBody(
     effort: String? = null,
     /** Ask for the token counts at the end of the stream (stream_options.include_usage). */
     includeUsage: Boolean = false,
+    thinkingBudget: Int? = null,
+    deepSeekWebSearch: Boolean = false,
 ): JsonObject = buildJsonObject {
     val allReasoning = tools.isNotEmpty() && thinking != false && Thinking.keepsToolReasoning(model)
     put("model", model)
     put("stream", true)
+    if (model == NativeModel.QWEN_CHAT && messages.any { it.inputAudio.isNotEmpty() || it.inputVideo.isNotEmpty() }) {
+        putJsonArray("modalities") { add(JsonPrimitive("text")) }
+    }
     if (includeUsage) putJsonObject("stream_options") { put("include_usage", true) }
-    if (thinking != null) putJsonObject("thinking") { put("type", if (thinking) "enabled" else "disabled") }
+    if (thinking != null) putJsonObject("thinking") {
+        put("type", if (thinking) "enabled" else "disabled")
+        if (thinking && thinkingBudget != null) put("budget_tokens", thinkingBudget)
+    }
     if (effort != null) put("reasoning_effort", effort)
     putJsonArray("messages") {
         for (m in messages) {
             addJsonObject {
                 put("role", m.role)
-                if (m.images.isNotEmpty()) {
+                if (m.images.isNotEmpty() || m.inputAudio.isNotEmpty() || m.inputVideo.isNotEmpty()) {
                     // With pictures the content becomes a list of parts, the text first.
                     putJsonArray("content") {
                         if (m.content.isNotEmpty()) {
@@ -641,6 +755,21 @@ internal fun requestBody(
                             addJsonObject {
                                 put("type", "image_url")
                                 putJsonObject("image_url") { put("url", url) }
+                            }
+                        }
+                        for (video in m.inputVideo) {
+                            addJsonObject {
+                                put("type", "video_url")
+                                putJsonObject("video_url") { put("url", if (model == NativeModel.QWEN_CHAT) video.replaceFirst("data:video/mp4;", "data:;") else video) }
+                            }
+                        }
+                        for (audio in m.inputAudio) {
+                            addJsonObject {
+                                put("type", "input_audio")
+                                putJsonObject("input_audio") {
+                                    put("data", audio)
+                                    put("format", "wav")
+                                }
                             }
                         }
                     }
@@ -668,11 +797,14 @@ internal fun requestBody(
                     }
                 }
                 if ((thinking == true || allReasoning) && m.role == "assistant") put("reasoning_content", m.reasoning ?: "")
+                if (deepSeekWebSearch && m.role == "assistant") {
+                    m.serverSearchCalls?.let { put("server_tool_calls", it) }
+                }
                 m.toolCallId?.let { put("tool_call_id", it) }
             }
         }
     }
-    if (tools.isNotEmpty()) {
+    if (tools.isNotEmpty() || deepSeekWebSearch) {
         putJsonArray("tools") {
             for (t in tools) {
                 addJsonObject {
@@ -684,6 +816,7 @@ internal fun requestBody(
                     }
                 }
             }
+            if (deepSeekWebSearch) addJsonObject { put("type", DeepSeekWebSearch.TOOL) }
         }
     }
 }

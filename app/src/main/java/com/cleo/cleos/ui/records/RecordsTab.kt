@@ -1,15 +1,21 @@
 package com.cleo.cleos.ui.records
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -40,8 +46,12 @@ private enum class RecordSection(val label: String) { Diary("日记"), Todo("待
 
 /** Both lists keep their own filters, scroll position and unsent todo input. */
 @Composable
-fun RecordsTab(bottomInset: Dp, onOpenEntry: (id: Long, secret: Boolean, day: Long?) -> Unit) {
-    var section by rememberSaveable { mutableStateOf(RecordSection.Diary) }
+fun RecordsTab(
+    bottomInset: Dp,
+    onOpenEntry: (id: Long, secret: Boolean, day: Long?) -> Unit,
+    onOpenWalletReceipt: () -> Unit,
+) {
+    var section by rememberSaveable { mutableStateOf(RecordSection.Todo) }
     val dates = rememberSaveable(saver = RecordCalendarState.Saver) { RecordCalendarState(Dates.today()) }
     val c = appContainer()
     val calendar by remember { c.settings.todoCalendar }.collectAsStateWithLifecycle(null)
@@ -58,9 +68,23 @@ fun RecordsTab(bottomInset: Dp, onOpenEntry: (id: Long, secret: Boolean, day: Lo
     val holder = rememberSaveableStateHolder()
     val focus = LocalFocusManager.current
     val header: @Composable () -> Unit = {
-        RecordSections(section) {
-            focus.clearFocus()
-            section = it
+        val palette = LocalGlassPalette.current
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RecordSections(section, Modifier.weight(1f)) {
+                focus.clearFocus()
+                section = it
+            }
+            TextButton(onClick = {
+                focus.clearFocus()
+                onOpenWalletReceipt()
+            }) {
+                Icon(Icons.AutoMirrored.Rounded.ReceiptLong, null, Modifier.padding(end = 5.dp).size(17.dp), tint = palette.content)
+                Text("月度小票", color = palette.content, maxLines = 1)
+            }
         }
     }
     CompositionLocalProvider(LocalRecordCalendar provides controller) {
@@ -75,9 +99,9 @@ fun RecordsTab(bottomInset: Dp, onOpenEntry: (id: Long, secret: Boolean, day: Lo
 
 /** The same two underlined halves used for 朋友圈 / 话题. Owner filters sit below. */
 @Composable
-private fun RecordSections(selected: RecordSection, onSelect: (RecordSection) -> Unit) {
+private fun RecordSections(selected: RecordSection, modifier: Modifier, onSelect: (RecordSection) -> Unit) {
     val palette = LocalGlassPalette.current
-    Row(Modifier.fillMaxWidth().selectableGroup()) {
+    Row(modifier.selectableGroup()) {
         RecordSection.entries.forEach { section ->
             val on = selected == section
             Column(

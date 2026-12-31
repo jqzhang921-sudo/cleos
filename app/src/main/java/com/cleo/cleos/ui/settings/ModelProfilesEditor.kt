@@ -1,6 +1,7 @@
 package com.cleo.cleos.ui.settings
 
 import androidx.compose.foundation.background
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -16,6 +17,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cleo.cleos.ai.CHATGPT_ROUTE
 import com.cleo.cleos.data.ModelProfile
 import com.cleo.cleos.data.ModelProfileRules
 import com.cleo.cleos.glass.LocalGlassPalette
@@ -31,17 +33,27 @@ internal fun ModelProfilesEditor(fields: EndpointFields) {
     var naming by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<ModelProfile?>(null) }
     var deleting by remember { mutableStateOf<ModelProfile?>(null) }
+    var pricing by remember { mutableStateOf<ModelProfile?>(null) }
     var name by remember { mutableStateOf("") }
     var showingLegacy by remember { mutableStateOf(false) }
     val active = profiles.firstOrNull { ModelProfileRules.matches(it, fields.activeUrl, fields.activeModel) }
     LaunchedEffect(fields.savingProfile) {
         if (fields.savingProfile) name = profiles.firstOrNull { ModelProfileRules.matches(it, fields.baseUrl, fields.model) }?.name ?: fields.model
     }
-    Text("当前使用 · ${active?.name ?: fields.activeModel.ifBlank { "尚未配置" }}", color = palette.content, fontSize = 15.sp)
+    val activeName = if (fields.activeUrl == CHATGPT_ROUTE) "ChatGPT · ${fields.activeModel}"
+        else active?.name ?: fields.activeModel.ifBlank { "尚未配置" }
+    Text("当前使用 · $activeName", color = palette.content, fontSize = 15.sp)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Chip("选择已保存的配置 · ${profiles.size}", selected = false) { if (!fields.profileBusy) { showingLegacy = false; picking = true } }
+        if (ModelProfileRules.valid(fields.activeUrl, fields.activeModel)) {
+            Chip("费用单价", selected = false) {
+                if (!fields.profileBusy) pricing = active ?: ModelProfile(
+                    name = fields.activeModel, baseUrl = fields.activeUrl, model = fields.activeModel,
+                )
+            }
+        }
     }
-    Text("点「使用」切换。下面填写的是草稿，保存后才启用；返回不会改变当前配置。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+    ExpandableHint("点「使用」切换。下面填写的是草稿，保存后才启用；返回不会改变当前配置。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
     fields.profileMessage?.let { Text(it, color = palette.contentSecondary, fontSize = 12.sp) }
     if (picking) Dialog(onDismissRequest = { picking = false }) {
         GlassSurface(
@@ -77,6 +89,7 @@ internal fun ModelProfilesEditor(fields: EndpointFields) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 TextButton(enabled = !fields.profileBusy, onClick = { fields.useProfile(profile); picking = false }) { Text("使用") }
                                 TextButton(onClick = { renaming = profile; name = profile.name; naming = true }) { Text("重命名") }
+                                TextButton(enabled = !fields.profileBusy, onClick = { pricing = profile }) { Text("费用单价") }
                                 TextButton(onClick = { deleting = profile }) { Text("删除") }
                             }
                         }
@@ -84,6 +97,12 @@ internal fun ModelProfilesEditor(fields: EndpointFields) {
                 }
                 TextButton(onClick = { picking = false }, modifier = Modifier.align(Alignment.End)) { Text("关闭") }
             }
+        }
+    }
+    pricing?.let { profile ->
+        TokenPriceDialog(profile, onDismiss = { pricing = null }) { price ->
+            fields.setTokenPrice(profile.baseUrl, profile.model, price)
+            pricing = null
         }
     }
     if (naming || fields.savingProfile) AlertDialog(onDismissRequest = { naming = false; fields.savingProfile = false }, title = { Text(if (fields.savingProfile) "保存并启用模型配置" else "重命名配置") },

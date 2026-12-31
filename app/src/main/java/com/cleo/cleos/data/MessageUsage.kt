@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 
 /**
@@ -20,6 +21,11 @@ data class UsageStep(
     val cached: Long? = null,
     /** Of [completion], how much was thinking. */
     val reasoning: Long? = null,
+    /** Of [prompt], how much was written to the cache. */
+    val cacheWrite: Long? = null,
+    val complete: Boolean = true,
+    /** The charge OpenRouter returned for this request, in USD. */
+    val reportedCostUsd: String? = null,
 )
 
 /**
@@ -30,6 +36,7 @@ data class UsageStep(
 data class MessageUsage(
     val steps: List<UsageStep> = emptyList(),
     val model: String = "",
+    val pricingEndpoint: String? = null,
 ) {
     val prompt: Long get() = steps.sumOf { it.prompt }
     val completion: Long get() = steps.sumOf { it.completion }
@@ -58,23 +65,28 @@ object MessageUsages {
      * (DeepSeek) or a top-level cached_tokens (Kimi). Anthropic-shaped relays say input/output.
      * Null when it holds no counts at all.
      */
-    fun parse(usage: JsonElement?): UsageStep? {
+    fun parse(usage: JsonElement?, readsUsdCost: Boolean = false): UsageStep? {
         val u = usage as? JsonObject ?: return null
         fun num(o: JsonObject?, key: String): Long? = (o?.get(key) as? JsonPrimitive)?.longOrNull
-        val promptDetails = u["prompt_tokens_details"] as? JsonObject
-        val completionDetails = u["completion_tokens_details"] as? JsonObject
+        val promptDetails = (u["prompt_tokens_details"] ?: u["input_tokens_details"]) as? JsonObject
+        val completionDetails = (u["completion_tokens_details"] ?: u["output_tokens_details"]) as? JsonObject
         val prompt = num(u, "prompt_tokens") ?: num(u, "input_tokens")
         val completion = num(u, "completion_tokens") ?: num(u, "output_tokens")
         if (prompt == null && completion == null) return null
-        // Anthropic counts cache reads beside input, not inside it.
+        // Anthropic counts cache reads and writes beside input, rather than inside it.
         val anthropicCache = num(u, "cache_read_input_tokens")
+        val anthropicWrite = num(u, "cache_creation_input_tokens")
         val cached = num(promptDetails, "cached_tokens")
             ?: num(u, "prompt_cache_hit_tokens")
             ?: num(u, "cached_tokens")
             ?: anthropicCache
         val reasoning = num(completionDetails, "reasoning_tokens") ?: num(u, "reasoning_tokens")
-        val promptTotal = (prompt ?: 0) + if (num(u, "prompt_tokens") == null) (anthropicCache ?: 0) else 0
-        return UsageStep(promptTotal, completion ?: 0, cached, reasoning)
+        val writes = num(promptDetails, "cache_write_tokens") ?: anthropicWrite
+        val promptTotal = (prompt ?: 0) + if (num(u, "prompt_tokens") == null) {
+            (anthropicCache ?: 0) + (anthropicWrite ?: 0)
+        } else 0
+        val cost = if (readsUsdCost) TokenCosts.reportedAmount((u["cost"] as? JsonPrimitive)?.contentOrNull)?.toPlainString() else null
+        return UsageStep(promptTotal, completion ?: 0, cached, reasoning, writes, prompt != null && completion != null, cost)
     }
 
     /** 1234 → 1,234; 12345 → 12.3k; for the one-line summary under a bubble. */

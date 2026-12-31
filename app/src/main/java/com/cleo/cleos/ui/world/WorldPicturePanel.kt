@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -35,7 +36,7 @@ internal fun WorldPicturePanel(ta: CompanionEntity, article: WorldArticleEntity)
     HorizontalDivider(color = p.contentSecondary.copy(alpha = .18f))
     Text("从条目里看一眼", color = p.content, fontSize = 17.sp)
     if (pic == null) {
-        Text("手动获取一张条目关联的公开配图，最多 2 MB，保留作者和许可。获取本身不发送模型；之后可以单独让 TA 看图，不改变摘要阅读进度。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp)
+        ExpandableHint("手动获取一张条目关联的公开配图，最多 2 MB，保留作者和许可。获取本身不发送模型；之后可以单独让 TA 看图，不改变摘要阅读进度。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp)
         TextButton(onClick = { if (state?.busy == true) c.worldPictures.cancel(article.id) else c.worldPictures.fetch(ta.id, ta.createdAt, article.id, article.fingerprint) }) {
             Text(if (state?.busy == true) "停止获取配图" else "获取条目配图")
         }

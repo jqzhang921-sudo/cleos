@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.settings
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -37,6 +38,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cleo.cleos.ai.realtimeUrl
+import kotlinx.coroutines.launch
+import com.cleo.cleos.ai.CHATGPT_ROUTE
+import com.cleo.cleos.ai.AnswerExplanation
 import com.cleo.cleos.data.ApiPresets
 import com.cleo.cleos.glass.LocalGlassPalette
 import com.cleo.cleos.ui.common.Avatar
@@ -145,17 +150,74 @@ internal fun ModelPage(vm: SettingsViewModel) {
 
     Section("${vm.aiName.ifBlank { "TA" }}的配置") { ModelProfilesEditor(vm.chat) }
 
+    Section("ChatGPT · 预览") { ChatGptSection(vm) }
+
     Section("用谁家的") { ServiceChips(vm.chat) }
 
     Section("连接") {
-        ConnectionFields(vm.chat)
-        Text(
+        if (vm.chat.baseUrl == CHATGPT_ROUTE) {
+            Chip("填写 API Key 配置", selected = false) {
+                vm.chat.baseUrl = ""
+                vm.chat.model = ""
+            }
+        } else ConnectionFields(vm.chat)
+        ExpandableHint(
             "每个 TA 用自己的模型。Key 跟着接口地址存：同一个地址的几个 TA 共用一个 Key，填一次就够。",
             color = palette.contentSecondary,
             fontSize = 12.sp,
             lineHeight = 18.sp,
         )
     }
+
+    AnswerExplanationSwitch(vm, vm.chat)
+
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val native = com.cleo.cleos.ai.NativeModel.forChat(vm.chat.activeUrl, vm.chat.activeModel)
+    val nativeOn = native != null && vm.nativeMultimodalKey in settings.nativeMultimodal
+    if (native != null) {
+        ListCard {
+            ExplainedSwitch(
+                "优先用原生多模态",
+                "用 ${native.title} 主模型看图、听语音与看视频",
+                "图片、语音和 MP4 视频交给同一个主模型，电话使用同服务的实时模型。" +
+                    "实时通话按停顿交替说话，语音回复边生成边播放。千问实时通话支持新加坡和北京的千问云地址，也支持对应地域的百炼工作空间地址。",
+                nativeOn,
+                vm::setNativeMultimodal,
+            )
+        }
+    }
+    if (nativeOn) {
+        NativeConnectionTest(vm.companionId, vm.chat.activeUrl, vm.chat.activeModel,
+            native.realtimeUrl(vm.chat.activeUrl) != null)
+    }
+    Section("视频理解") {
+        val plan = com.cleo.cleos.ai.VideoPlan.read(settings.videoOptions, vm.nativeMultimodalKey)
+        val route = plan.route(nativeOn)
+        ListCard {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.cleo.cleos.ai.VideoMode.entries.forEach { mode ->
+                    Chip(mode.label, selected = plan.mode == mode) { vm.changeVideoPlan { it.copy(mode = mode) } }
+                }
+            }
+            Text(plan.hint(nativeOn, com.cleo.cleos.ai.Voice.ready(settings)), fontSize = 13.sp)
+            if (route != com.cleo.cleos.ai.VideoMode.Native) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.cleo.cleos.ai.FrameQuality.entries.forEach { q ->
+                        Chip(q.label + " · " + q.limit + " 帧", selected = plan.quality == q) {
+                            vm.changeVideoPlan { it.copy(quality = q) }
+                        }
+                    }
+                }
+                if (route == com.cleo.cleos.ai.VideoMode.Frames) {
+                    ExplainedSwitch("转写视频语音", "将视频中的人声转成文字",
+                        "手机提取音轨后发送给「发语音」配置的转写服务，可能产生额外费用。关闭时只看画面。",
+                        plan.transcribe) { on -> vm.changeVideoPlan { it.copy(transcribe = on) } }
+                }
+            }
+            ExpandableHint("自动模式在启用原生多模态时直传，否则在手机上抽帧。仅支持文字时请配置私聊识图模型。手选原视频需要接口支持 video_url，抽帧＋原声需要同时支持图片和 input_audio。每轮可选一个 100 MB 以内的 MP4。原片保存在本机。自动直传或原视频模式下，超过 5 MB 会改发关键画面，不含声音。需要声音可选抽帧＋原声或兼容模式开启转写，最多处理前 60 秒。")
+        }
+    }
+    if (!nativeOn) Section("私聊识图模型") { ChatVisionSection(vm.companionId) }
 
     ListCard {
         ExplainedSwitch(
@@ -173,9 +235,57 @@ internal fun ModelPage(vm: SettingsViewModel) {
             ServiceChips(vm.spoken)
             ConnectionFields(vm.spoken)
             if (vm.spoken.baseUrl.isBlank() || vm.spoken.model.isBlank()) {
-                Text("地址和模型都填好才会换，之前还用上面那个。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+                ExpandableHint("地址和模型都填好才会换，之前还用上面那个。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
             }
         }
+        AnswerExplanationSwitch(vm, vm.spoken)
+    }
+}
+
+@Composable
+private fun NativeConnectionTest(owner: Long, address: String, model: String, supportsCall: Boolean) {
+    val c = com.cleo.cleos.ui.common.appContainer()
+    val palette = LocalGlassPalette.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var testing by remember(owner, address, model) { mutableStateOf(false) }
+    var status by remember(owner, address, model) { mutableStateOf<String?>(null) }
+    if (supportsCall) {
+        Section("实时通话") {
+            Chip(if (testing) "正在连接…" else "测试实时连接", selected = false) {
+                if (testing) return@Chip
+                testing = true
+                status = null
+                scope.launch {
+                    try {
+                        val ta = c.companions.get(owner)?.takeIf { it.apiBaseUrl == address && it.apiModel == model }
+                            ?: return@launch
+                        c.calls.testNativeConnection(ta)
+                        status = "实时接口已连接。"
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: com.cleo.cleos.ai.ChatException) {
+                        status = e.message ?: "实时接口连接失败。"
+                    } catch (_: Exception) {
+                        status = "实时接口连接失败。"
+                    } finally { testing = false }
+                }
+            }
+            status?.let { Text(it, color = palette.contentSecondary, fontSize = 13.sp) }
+        }
+    } else Text("实时通话需要填写百炼北京或新加坡的工作空间地址。", color = palette.contentSecondary, fontSize = 13.sp)
+}
+
+@Composable
+private fun AnswerExplanationSwitch(vm: SettingsViewModel, fields: EndpointFields) {
+    val key = AnswerExplanation.modelKey(fields.activeUrl, fields.activeModel) ?: return
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    ListCard {
+        ExplainedSwitch(
+            "回答说明",
+            "${fields.activeModel} · 私聊回复中显示简短的回答依据",
+            "按模型和接口保存。打开后，TA 可以随私聊回复写一小段给你看的说明，可在回复上方展开。接口有思考摘要时会优先展示。",
+            key in settings.answerExplanationModels,
+        ) { vm.setAnswerExplanation(key, it) }
     }
 }
 
@@ -257,7 +367,7 @@ internal fun BehaviorPage(vm: SettingsViewModel) {
                 Chip("${seconds} 秒", selected = vm.replyWaitSeconds == seconds) { vm.setReplyWait(seconds) }
             }
         }
-        Text("连续发送文字、图片或表情包会重新计时。正在输入、录音或选附件时继续等，草稿最多额外等待 30 秒。语音转写完成后再回答；等待结束后才开始生成，还需要模型的响应时间。", color = LocalGlassPalette.current.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+        ExpandableHint("连续发送文字、图片或表情包会重新计时。正在输入、录音或选附件时继续等，草稿最多额外等待 30 秒。语音转写完成后再回答；等待结束后才开始生成，还需要模型的响应时间。", color = LocalGlassPalette.current.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
     }
     ListCard {
         ExplainedSwitch(
@@ -275,6 +385,13 @@ internal fun BehaviorPage(vm: SettingsViewModel) {
                 "自己决定要不要找你；早上你醒了、晚上睡前，也可能来打个招呼。不会因为你没回、好久没聊来催你。",
             vm.proactive,
         ) { vm.setReachOut(it) }
+        RowDivider(inset = 0.dp)
+        ExplainedSwitch(
+            "没回复时也能主动聊",
+            "开启后，由 TA 决定要不要继续发",
+            "默认关闭。关闭时，连续两次主动发消息没收到回复，就先等你回来。开启后，每次有主动机会仍由 TA 决定说不说，频率和免打扰照常生效。想让 TA 隔一阵考虑新的话题，可以开启「想找你聊」。",
+            vm.proactiveWithoutReply,
+        ) { vm.chooseProactiveWithoutReply(it) }
     }
     Section("还有句话") {
         ExplainedSwitch("还有句话", "回复后，允许 TA 自己决定是否再补充一点",
@@ -286,7 +403,7 @@ internal fun BehaviorPage(vm: SettingsViewModel) {
                     Chip(if (seconds == 30) "30 秒" else "${seconds / 60} 分钟", selected = vm.followUpDelaySeconds == seconds) { vm.setFollowUpDelay(seconds) }
                 }
             }
-            Text("默认关闭，每位 TA 分别设置。开启后会多一次模型请求，即使 TA 选择不说话也会消耗 token。后台执行可能稍晚，过时的机会会直接跳过。", color = LocalGlassPalette.current.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+            ExpandableHint("默认关闭，每位 TA 分别设置。开启后会多一次模型请求，即使 TA 选择不说话也会消耗 token。后台执行可能稍晚，过时的机会会直接跳过。", color = LocalGlassPalette.current.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
         }
     }
     InstantLetterSection(vm)

@@ -32,7 +32,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Cleos"
-            packageVersion = "0.14.1"
+            packageVersion = "0.17.0"
             description = "Cleos Desktop Preview"
             vendor = "Cleos"
             includeAllModules = true

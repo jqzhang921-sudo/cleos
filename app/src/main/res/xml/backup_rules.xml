@@ -2,4 +2,5 @@
 <!-- Android 10/11 use this rule; Android 12+ also has data_extraction_rules.xml. -->
 <full-backup-content>
     <exclude domain="file" path="datastore/secrets.preferences_pb" />
+    <exclude domain="sharedpref" path="summon.xml" />
 </full-backup-content>

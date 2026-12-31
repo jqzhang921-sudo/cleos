@@ -2,10 +2,12 @@ package com.cleo.cleos.ui.world
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material3.*
@@ -13,11 +15,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -27,6 +35,37 @@ import com.cleo.cleos.data.WorldBookVolumes
 import com.cleo.cleos.data.db.WorldArticleEntity
 import com.cleo.cleos.data.db.WorldShelfEntity
 import com.cleo.cleos.glass.LocalGlassPalette
+
+@Composable
+internal fun WorldShelfCardMenu(
+    book: WorldBookVolumes.Book,
+    metadata: WorldShelfEntity?,
+    onOpen: (Long, Int) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val errorColor = LocalGlassPalette.current.error
+    val haptics = LocalHapticFeedback.current
+    var menu by remember(book.id) { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()
+        .pointerInput(haptics) {
+            detectTapGestures(onLongPress = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                menu = true
+            })
+        }
+        .semantics { onLongClick(label = "读物操作") { menu = true; true } }
+    ) {
+        if (book.grouped) WorldShelfBook(book, onOpen)
+        else WorldShelfEntry(book.opening, metadata, onOpen)
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text(if (book.grouped) "删除整本书" else "删除", color = errorColor) },
+                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = errorColor) },
+                onClick = { menu = false; onDelete() },
+            )
+        }
+    }
+}
 
 /** Palette-only book shapes: no invented cover art, remote images or image permissions. */
 @Composable
@@ -48,7 +87,7 @@ private fun BookShape(kind: String?, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun WorldShelfEntry(article: WorldArticleEntity, metadata: WorldShelfEntity?, onOpen: (Long, Int) -> Unit) {
+private fun WorldShelfEntry(article: WorldArticleEntity, metadata: WorldShelfEntity?, onOpen: (Long, Int) -> Unit) {
     val p = LocalGlassPalette.current
     WorldPanel {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
@@ -74,7 +113,7 @@ internal fun WorldShelfEntry(article: WorldArticleEntity, metadata: WorldShelfEn
 }
 
 @Composable
-internal fun WorldShelfBook(book: WorldBookVolumes.Book, onOpen: (Long, Int) -> Unit) {
+private fun WorldShelfBook(book: WorldBookVolumes.Book, onOpen: (Long, Int) -> Unit) {
     val p = LocalGlassPalette.current
     var expanded by rememberSaveable(book.id) { mutableStateOf(false) }
     WorldPanel {

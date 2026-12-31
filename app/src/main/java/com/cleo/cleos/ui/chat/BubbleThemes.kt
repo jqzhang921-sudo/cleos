@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Path
 
 import androidx.compose.ui.graphics.drawscope.Stroke
 
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cleo.cleos.glass.GlassShape
 import com.cleo.cleos.glass.GlassSurface
@@ -50,9 +51,9 @@ object BubbleThemes {
     fun valid(id: String) = id.takeIf { name -> choices.any { it.first == name } } ?: "glass"
 }
 
+internal val LocalBubbleScroll = compositionLocalOf<androidx.compose.foundation.lazy.LazyListState?> { null }
 val LocalBubbleThemes = compositionLocalOf { "glass" to "glass" }
 val LocalBubblePadding = compositionLocalOf { 10 to 6 }
-val LocalMessageSpacing = compositionLocalOf { com.cleo.cleos.data.BubbleSpacing.DEFAULT }
 val LocalBubbleDecoration = compositionLocalOf { BubbleDecoration() }
 val LocalBubbleBackgrounds = compositionLocalOf<Pair<BubbleBackground?, BubbleBackground?>> { null to null }
 
@@ -72,31 +73,43 @@ fun ChatBubbleSurface(
     selectedComponent: String? = null,
     onDecorationDragEnd: (() -> Unit)? = null,
     onBodyWidth: ((Float) -> Unit)? = null,
-    messageSpacing: Int = LocalMessageSpacing.current,
+    minBodyHeight: Dp = 0.dp,
     content: @Composable (Color) -> Unit,
 ) {
     val palette = LocalGlassPalette.current
     val id = BubbleThemes.valid(theme)
-    val style = if (mine) palette.bubbleMine else palette.bubble
+    val original = if (mine) palette.bubbleMine else palette.bubble
+    val moving = LocalBubbleScroll.current?.isScrollInProgress == true
+    val style = remember(original, moving) {
+        if (moving && original.blur > 4.dp) original.copy(blur = original.blur * 0.65f) else original
+    }
     val glassInk = if (mine) palette.mineContent else palette.content
     val padding = PaddingValues(horizontal = horizontalPadding.coerceIn(6, 24).dp, vertical = verticalPadding.coerceIn(4, 16).dp)
-    val decor = decoration.normalized()
+    val decor = remember(decoration) { decoration.normalized() }
     val faceCorner = decor.resolvedCorner(true, id)
     val starCorner = decor.resolvedCorner(false, id)
     val images = appContainer().images
-    val faceFile = decor.faceImage?.let { images.file(it) }?.takeIf { it.exists() }
-    val starFile = decor.starImage?.let { images.file(it) }?.takeIf { it.exists() }
-    val extra = decor.components.filter { it.enabled && (it.emoji.isNotEmpty() || it.image?.let { name -> images.file(name).exists() } == true) }
+    val faceFile = remember(images, decor.faceImage) { decor.faceImage?.let { images.file(it) }?.takeIf { it.exists() } }
+    val starFile = remember(images, decor.starImage) { decor.starImage?.let { images.file(it) }?.takeIf { it.exists() } }
+    val extra = remember(images, decor.components) {
+        decor.components.filter { it.enabled && (it.emoji.isNotEmpty() || it.image?.let { name -> images.file(name).exists() } == true) }
+    }
     val customStar = decor.starsEnabled && (starFile != null || decor.starEmoji.isNotEmpty())
     val faceShown = decor.faceEnabled && (decor.faceEmoji.isNotEmpty() || faceFile != null || id == "blue" || id == "peach")
     val raised = (decor.faceSize * 0.85f + decor.faceDistance).coerceAtLeast((decor.faceSize - verticalPadding).toFloat())
     val starRaised = (decor.starSize / 2f + decor.starDistance).coerceAtLeast((decor.starSize - verticalPadding).toFloat())
+    @Composable
+    fun Body(ink: Color) {
+        Box(Modifier.heightIn(min = minBodyHeight).padding(padding), contentAlignment = Alignment.CenterStart) {
+            content(ink)
+        }
+    }
+
     if (id == "glass" && background == null && !faceShown && !customStar && extra.isEmpty()) {
-        GlassSurface(modifier = modifier, style = style, shape = GlassShape.Rounded(16.dp),
-            contentPadding = padding) { content(glassInk) }
+        GlassSurface(modifier = modifier, style = style, shape = GlassShape.Rounded(16.dp)) { Body(glassInk) }
         return
     }
-    val bg = (background ?: BubbleBackground.defaults(id)).normalized()
+    val bg = remember(background, id) { (background ?: BubbleBackground.defaults(id)).normalized() }
     val first = Color(bg.startColor)
     val last = if (bg.gradient) Color(bg.endColor) else first
     val middle = Color((first.red + last.red) / 2, (first.green + last.green) / 2, (first.blue + last.blue) / 2)
@@ -122,7 +135,7 @@ fun ChatBubbleSurface(
                 if (needsScrim) drawRoundRect(if (whiteInk) Color.Black else Color.White,
                     cornerRadius = CornerRadius(16.dp.toPx()), alpha = 0.55f)
             }
-            Box(Modifier.padding(padding)) { content(ink) }
+            Body(ink)
         }
     }
     var bodyWidth by remember { mutableFloatStateOf(0f) }
@@ -169,31 +182,56 @@ fun ChatBubbleSurface(
         return if (corner.endsWith("l")) value.toFloat().coerceIn(-24f, width)
             else value.toFloat().coerceIn(-width, 24f)
     }
-    val outerLeft = maxOf(6, if (faceShown && faceCorner.endsWith("l")) -decor.faceOffsetX.coerceIn(-24, 0) else 0,
-        if (customStar && starCorner.endsWith("l")) -decor.starOffsetX.coerceIn(-24, 0) else 0)
-    val outerRight = maxOf(6, if (faceShown && faceCorner.endsWith("r")) decor.faceOffsetX.coerceIn(0, 24) else 0,
-        if (customStar && starCorner.endsWith("r")) decor.starOffsetX.coerceIn(0, 24) else 0)
-    val extraTop = extra.filter { extraCorner(it.corner).startsWith("t") }.maxOfOrNull { extraRaised(it) } ?: 0f
-    val extraBottom = extra.filter { extraCorner(it.corner).startsWith("b") }.maxOfOrNull { extraRaised(it) } ?: 0f
-    val extraLeft = extra.filter { extraCorner(it.corner).endsWith("l") }.maxOfOrNull { -it.offsetX.coerceIn(-24, 0) } ?: 0
-    val extraRight = extra.filter { extraCorner(it.corner).endsWith("r") }.maxOfOrNull { it.offsetX.coerceIn(0, 24) } ?: 0
-    Box(modifier.padding(top = maxOf(extraTop, if (faceShown && faceCorner.startsWith("t")) raised else com.cleo.cleos.data.BubbleSpacing.top(messageSpacing), if (customStar && starCorner.startsWith("t")) starRaised else 0f).dp,
-        bottom = maxOf(extraBottom, if (faceShown && faceCorner.startsWith("b")) raised else com.cleo.cleos.data.BubbleSpacing.bottom(messageSpacing), if (customStar && starCorner.startsWith("b")) starRaised else 0f).dp, start = maxOf(outerLeft, extraLeft).dp, end = maxOf(outerRight, extraRight).dp).onSizeChanged { bodyWidth = it.width / density.density; onBodyWidth?.invoke(bodyWidth) }) {
+    val stockStars = decor.starsEnabled && !customStar
+    // Reserve only the space used by pieces that extend past the visible bubble.
+    val stockStarTop = when {
+        stockStars && id == "clear" -> 3f
+        stockStars && (id == "blue" || id == "peach") && starCorner.startsWith("t") -> decor.starSize / 2f + .5f
+        else -> 0f
+    }
+    val stockStarBottom = if (stockStars && (id == "blue" || id == "peach") && starCorner.startsWith("b")) {
+        decor.starSize / 2f + .5f
+    } else 0f
+    val outerTop = maxOf(
+        stockStarTop,
+        if (faceShown && faceCorner.startsWith("t")) raised else 0f,
+        if (customStar && starCorner.startsWith("t")) starRaised else 0f,
+        extra.filter { extraCorner(it.corner).startsWith("t") }.maxOfOrNull { extraRaised(it) } ?: 0f,
+    )
+    val outerBottom = maxOf(
+        stockStarBottom,
+        if (faceShown && faceCorner.startsWith("b")) raised else 0f,
+        if (customStar && starCorner.startsWith("b")) starRaised else 0f,
+        extra.filter { extraCorner(it.corner).startsWith("b") }.maxOfOrNull { extraRaised(it) } ?: 0f,
+    )
+    val outerLeft = maxOf(
+        if (faceShown && faceCorner.endsWith("l")) -decor.faceOffsetX.coerceIn(-24, 0) else 0,
+        if (customStar && starCorner.endsWith("l")) -decor.starOffsetX.coerceIn(-24, 0) else 0,
+        extra.filter { extraCorner(it.corner).endsWith("l") }.maxOfOrNull { -it.offsetX.coerceIn(-24, 0) } ?: 0,
+    )
+    val outerRight = maxOf(
+        if (faceShown && faceCorner.endsWith("r")) decor.faceOffsetX.coerceIn(0, 24) else 0,
+        if (customStar && starCorner.endsWith("r")) decor.starOffsetX.coerceIn(0, 24) else 0,
+        extra.filter { extraCorner(it.corner).endsWith("r") }.maxOfOrNull { it.offsetX.coerceIn(0, 24) } ?: 0,
+    )
+    Box(
+        modifier.padding(start = outerLeft.dp, top = outerTop.dp, end = outerRight.dp, bottom = outerBottom.dp)
+            .onSizeChanged { bodyWidth = it.width / density.density; onBodyWidth?.invoke(bodyWidth) },
+    ) {
         if ((id == "clear" || id == "glass") && background == null) {
-            GlassSurface(style = style, shape = GlassShape.Rounded(16.dp),
-                contentPadding = padding) { content(ink) }
+            GlassSurface(style = style, shape = GlassShape.Rounded(16.dp)) { Body(ink) }
         } else if (bg.material == "glass") {
             GlassSurface(style = style.copy(tint = middle.copy(alpha = (style.tint.alpha * bg.opacity / 100f).coerceAtLeast(0.28f))),
                 shape = GlassShape.Rounded(16.dp)) { Fill() }
         } else Fill()
         Canvas(Modifier.matchParentSize()) {
             val line = if (id == "clear") ink.copy(alpha = 0.65f) else Color(0xFF838493)
-            if (id == "clear" && decor.starsEnabled && !customStar) {
+            if (id == "clear" && stockStars) {
                 drawCircle(line, 3.dp.toPx(), Offset(4.dp.toPx(), 1.dp.toPx()), style = Stroke(1.dp.toPx()))
                 drawCircle(line, 1.dp.toPx(), Offset(13.dp.toPx(), -2.dp.toPx()))
                 drawArc(line, 5f, 70f, false, Offset(size.width - 20.dp.toPx(), size.height - 18.dp.toPx()),
                     Size(20.dp.toPx(), 20.dp.toPx()), style = Stroke(1.dp.toPx()))
-            } else if ((id == "blue" || id == "peach") && decor.starsEnabled && !customStar) {
+            } else if ((id == "blue" || id == "peach") && stockStars) {
                 // Faces hang outside the body. The text padding also keeps long first/last lines clear.
                 val radius = (decor.starSize / 2f).dp.toPx()
                 val x = if (starCorner.endsWith("l")) (radius + 2.dp.toPx()) else size.width - radius - 2.dp.toPx()

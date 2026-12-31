@@ -34,7 +34,7 @@ internal class ChatVersions(private val db: AppDatabase) {
         db.withTransaction {
             val old = plan.root
             val current = messages.tail(old.conversationId, old.createdAt, old.id)
-            if (current != plan.tail) return@withTransaction false
+            if (current != plan.tail || current.any { LongChatText.isStoredPreview(it.content) }) return@withTransaction false
             val original = versions.version(old.id) ?: ChatVersionEntity(old.id, old.conversationId, old.id,
                 plan.display.id, ChatVersionEntity.ORIGINAL, preview(plan.display), old.createdAt).also { versions.addVersion(it) }
             hide(current, old)
@@ -61,7 +61,9 @@ internal class ChatVersions(private val db: AppDatabase) {
         val old = messages.get(current.rootId)?.takeIf { it.conversationId == conversation } ?: return@withTransaction null
         val back = versions.messages(target.rootId).map { it.message }
         if (back.firstOrNull()?.id != target.rootId || back.none { it.id == target.displayId }) return@withTransaction null
-        hide(messages.tail(conversation, old.createdAt, old.id), old)
+        val tail = messages.tail(conversation, old.createdAt, old.id)
+        if (tail.any { LongChatText.isStoredPreview(it.content) }) return@withTransaction null
+        hide(tail, old)
         versions.unarchive(target.rootId)
         messages.insertAll(back)
         changed(conversation, now)
@@ -117,7 +119,7 @@ internal class ChatVersions(private val db: AppDatabase) {
             .ifEmpty { if (row.images != null) "图片" else if (row.error != null) "未完成的回复" else "消息" }
 
         fun media(rows: List<MessageEntity>): List<String> = rows.flatMap { row ->
-            MessageImages.decode(row.images).map { it.file } + listOfNotNull(MessageAudios.decode(row.audio)?.file)
+            MessageImages.decode(row.images).flatMap(MessageImage::localFiles) + listOfNotNull(MessageAudios.decode(row.audio)?.file)
         }
 
         fun validateBackup(

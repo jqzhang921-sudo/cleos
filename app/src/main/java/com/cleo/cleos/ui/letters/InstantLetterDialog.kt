@@ -53,32 +53,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Uses each letter's frozen colours, independent of wallpaper and dark mode. */
-@Composable
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-fun LetterEnvelope(letter: LetterEntity, from: String, modifier: Modifier = Modifier, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
-    val theme = remember(letter.envelope) { InstantLetterData.theme(letter.envelope) ?: InstantLetterData.defaultEnvelope }
-    val ink = Color(theme.envelopeInk)
-    val motion=com.cleo.cleos.ui.common.systemMotionEnabled()
-    val fresh=remember(letter.id) { !letter.draft && System.currentTimeMillis()-(letter.deliverAt ?: letter.createdAt) in 0L..2500L }
-    val entry=remember(letter.id) {Animatable(if(fresh && motion)0f else 1f)}
-    LaunchedEffect(letter.id,motion) {if(!motion)entry.snapTo(1f) else entry.animateTo(1f,tween(260,easing=FastOutSlowInEasing))}
-    // This runs after the transaction. It never delays delivery or disables the envelope.
-    Column(modifier.widthIn(max = 236.dp).graphicsLayer {
-        alpha=.78f+.22f*entry.value;translationY=(1f-entry.value)*8.dp.toPx();scaleY=.97f+.03f*entry.value
-    }.clip(RoundedCornerShape(22.dp))
-        .background(Color(theme.envelope)).envelopeTexture(theme).border(1.dp, ink.copy(alpha = .12f), RoundedCornerShape(22.dp))
-        .combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        EnvelopeArtwork(theme,letter.readAt != null,Modifier.fillMaxWidth().height(42.dp),fold=if(letter.author==LetterEntity.AUTHOR_ME)entry.value else 1f,sealSize=24.dp)
-        Text(letter.title.ifBlank { "一封信" }, color = ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text(from,modifier=Modifier.weight(1f,fill=false),color=ink.copy(alpha=.7f),fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-            Text(if(letter.author==LetterEntity.AUTHOR_ME) "已寄出" else if(letter.readAt==null) "未拆封" else "已拆封",color=ink.copy(alpha=.7f),fontSize=11.sp)
-        }
-        Text(Dates.chatStamp(letter.deliverAt ?: letter.createdAt), color = ink.copy(alpha = .6f), fontSize = 10.sp)
-    }
-}
-
 /** An editor/reader over the existing page. Closing leaves its chat scroll state intact. */
 @Composable
 fun InstantLetterDialog(companionId: Long, conversationId: Long? = null, letterId: Long? = null,
@@ -114,6 +88,7 @@ fun InstantLetterDialog(companionId: Long, conversationId: Long? = null, letterI
             ownerCreatedAt = ta.createdAt; ownerName = ta.name.ifBlank { "TA" }; ownerAvatar = ta.avatar; ownerEmoji = ta.avatarEmoji
             val loaded = if (letterId == null) c.instantLetters.draft(companionId, replyTo) else c.db.letters().get(letterId) ?: error("这封信已被删除")
             check(loaded.companionId == companionId) { "信件不属于这位 TA" }
+            check(loaded.author != LetterEntity.AUTHOR_AI || (loaded.deliverAt ?: Long.MAX_VALUE) <= System.currentTimeMillis()) { "信还在路上" }
             row = loaded; title = loaded.title; text = loaded.content
             if (loaded.draft && replyTo != null && loaded.replyTo != replyTo) notice = "继续上次未寄出的草稿；没有覆盖原来的内容。"
             if (!loaded.draft) { c.letters.markRead(loaded.id); row = c.db.letters().get(loaded.id) }
@@ -158,9 +133,10 @@ fun InstantLetterDialog(companionId: Long, conversationId: Long? = null, letterI
             } }
         }
     } }
-    val theme = InstantLetterData.theme(row?.envelope) ?: InstantLetterData.defaultEnvelope
+    val theme = remember(row?.envelope) { InstantLetterData.theme(row?.envelope) ?: InstantLetterData.defaultEnvelope }
     val ink = Color(theme.ink)
-    val bodyStyle = TextStyle(color = ink, fontSize = 17.sp, lineHeight = 29.sp, fontFamily = FontFamily.Serif)
+    val accent=if(com.cleo.cleos.data.EnvelopeThemes.contrast(theme.seal,theme.paper)>=4.5) Color(theme.seal) else ink
+    val bodyStyle = theme.bodyStyle()
     val motion=com.cleo.cleos.ui.common.systemMotionEnabled()
     val unfolding=remember(letterId){Animatable(if(motion)0f else 1f)}
     LaunchedEffect(row?.id,motion) {
@@ -184,18 +160,19 @@ fun InstantLetterDialog(companionId: Long, conversationId: Long? = null, letterI
                     IconButton(onClick = ::close, enabled = !busy) { Icon(Icons.Rounded.Close, "关闭信件", tint = ink) }
                 }
                 HorizontalDivider(color = ink.copy(alpha = .08f))
-                Column(Modifier.weight(1f).fillMaxWidth().letterPaper(theme).verticalScroll(rememberScrollState()).padding(22.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                LetterPage(theme,Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
                     if (editable) {
+                        if(theme.sheet.greeting.isNotBlank()) Text(theme.sheet.greeting,color=ink,fontFamily=letterFont(theme.sheet.greetingFont),fontSize=23.sp)
                         BasicTextField(title, { if (!busy) title = it }, enabled = row != null && !busy,
-                            textStyle = bodyStyle.copy(fontSize = 20.sp, fontWeight = FontWeight.Medium), cursorBrush = SolidColor(Color(theme.seal)), modifier = Modifier.fillMaxWidth(),
+                            textStyle = bodyStyle.copy(fontFamily=letterFont(theme.sheet.heading),fontSize = 20.sp, fontWeight = FontWeight.Medium), cursorBrush = SolidColor(accent), modifier = Modifier.fillMaxWidth(),
                             decorationBox = { inner -> Box { if(title.isEmpty()) Text("标题（可不写）", color=ink.copy(alpha=.4f)); inner() } })
                         BasicTextField(text, { if (!busy) { text = it; problem = null } }, enabled = row != null && !busy,
-                            textStyle = bodyStyle, cursorBrush = SolidColor(Color(theme.seal)), modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp),
+                            textStyle = bodyStyle, cursorBrush = SolidColor(accent), modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp).rules(theme),
                             decorationBox = { inner -> Box { if(text.isEmpty()) Text("想说的话，慢慢写……", style=bodyStyle.copy(color=ink.copy(alpha=.4f))); inner() } })
+                        if(theme.sheet.sign.isNotBlank()) Text(theme.sheet.sign,color=ink,fontFamily=letterFont(theme.sheet.signFont),fontSize=21.sp,modifier=Modifier.align(Alignment.End))
                     } else SelectionContainer {
                         Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                            if (title.isNotBlank()) Text(title, style = bodyStyle.copy(fontSize=21.sp,fontWeight=FontWeight.Medium))
-                            Text(text, style = bodyStyle)
+                            LetterWords(theme,title,text,row?.let { Dates.chatStamp(it.deliverAt ?: it.createdAt) }.orEmpty())
                         }
                     }
                 }
@@ -205,11 +182,11 @@ fun InstantLetterDialog(companionId: Long, conversationId: Long? = null, letterI
                 if (editable) {
                     Row(Modifier.fillMaxWidth().padding(start=20.dp,end=10.dp),verticalAlignment=Alignment.CenterVertically) {
                         Text("${text.codePointCount(0,text.length)} 字",color=ink.copy(alpha=.6f),fontSize=12.sp,modifier=Modifier.weight(1f))
-                        TextButton(enabled=row!=null && !busy,onClick={choosingTheme=true}) {Text("信封 · ${theme.name}",color=Color(theme.seal),maxLines=1,overflow=TextOverflow.Ellipsis)}
+                        TextButton(enabled=row!=null && !busy,onClick={choosingTheme=true}) {Text("信封 · ${theme.name}",color=accent,maxLines=1,overflow=TextOverflow.Ellipsis)}
                     }
                     Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement=Arrangement.End) {
-                        TextButton(onClick=::close,enabled=!busy) { Text("保存草稿",color=Color(theme.seal)) }
-                        Button(enabled=row != null && !busy && text.isNotBlank(), colors=ButtonDefaults.buttonColors(containerColor=Color(theme.seal)), onClick={
+                        TextButton(onClick=::close,enabled=!busy) { Text("保存草稿",color=accent) }
+                        Button(enabled=row != null && !busy && text.isNotBlank(), colors=ButtonDefaults.buttonColors(containerColor=Color(theme.seal),contentColor=Color(com.cleo.cleos.data.EnvelopeThemes.inkOn(theme.seal))), onClick={
                             busy=true; problem=null
                             c.appScope.launch {
                                 try {
@@ -230,16 +207,16 @@ fun InstantLetterDialog(companionId: Long, conversationId: Long? = null, letterI
                         }) { Text(if(busy) "正在折叠…" else "折叠寄出") }
                     }
                 } else Row(Modifier.fillMaxWidth().padding(10.dp),horizontalArrangement=Arrangement.End) {
-                    TextButton(enabled=row!=null && !busy,onClick={ busy=true; scope.launch { try { c.favorites.saveLetter(row!!.id); notice="已收藏" } catch(e:CancellationException){throw e} catch(e:Exception){problem=e.message} finally{busy=false} } }) { Text("收藏",color=Color(theme.seal)) }
-                    TextButton(enabled=row!=null && !busy,onClick={ replying=true }) { Text("回信",color=Color(theme.seal)) }
-                    TextButton(onClick=::close) { Text("合上",color=Color(theme.seal)) }
+                    TextButton(enabled=row!=null && !busy,onClick={ busy=true; scope.launch { try { c.favorites.saveLetter(row!!.id); notice="已收藏" } catch(e:CancellationException){throw e} catch(e:Exception){problem=e.message} finally{busy=false} } }) { Text("收藏",color=accent) }
+                    TextButton(enabled=row!=null && !busy,onClick={ replying=true }) { Text("回信",color=accent) }
+                    TextButton(onClick=::close) { Text("合上",color=accent) }
                 }
             }
         }
     }
     if (choosingTheme) EnvelopeThemePicker(selected=InstantLetterData.theme(row?.envelope),onDismiss={choosingTheme=false},onPick={picked->
         busy=true
-        scope.launch { try { row=c.instantLetters.chooseEnvelope(row!!.id,companionId,picked.id) }
+        scope.launch { try { lock.withLock { row=c.instantLetters.chooseEnvelope(row!!.id,companionId,picked.id,picked) } }
             catch(e:CancellationException){throw e} catch(e:Exception){problem=e.message ?: "没有更换信封"} finally {busy=false} }
     })
 }

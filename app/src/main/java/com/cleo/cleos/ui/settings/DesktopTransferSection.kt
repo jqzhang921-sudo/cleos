@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.settings
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -24,12 +25,12 @@ class TransferScannerActivity:CaptureActivity()
     DisposableEffect(transfer){onDispose{transfer.cancel()}}
     LifecycleEventEffect(Lifecycle.Event.ON_STOP){if(transfer.busy)transfer.cancel()}
     Section("迁移到电脑") {
-        Text("电脑打开 Cleos 0.3 或更新预览版，点「扫码接收手机」。两台设备连接同一 Wi-Fi，再扫描电脑上的二维码。",color=palette.contentSecondary,fontSize=12.sp,lineHeight=19.sp)
+        ExpandableHint("电脑打开 Cleos 0.3 或更新预览版，点「扫码接收手机」。两台设备连接同一 Wi-Fi，再扫描电脑上的二维码。",color=palette.contentSecondary,fontSize=12.sp,lineHeight=19.sp)
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             TextButton({scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setCaptureActivity(TransferScannerActivity::class.java).setOrientationLocked(false).setBeepEnabled(false).setBarcodeImageEnabled(false).setPrompt("扫描 Cleos 电脑版的临时配对码"))},enabled=!transfer.busy&&!otherBusy){Text("扫描电脑二维码",color=palette.content)}
             TextButton({paste=true},enabled=!transfer.busy&&!otherBusy){Text("粘贴配对码",color=palette.content)}
         }
-        Text("不会修改手机内容，也不持续同步。传输时请留在此页；切后台或离开会停止，可重新扫码。",color=palette.contentSecondary,fontSize=12.sp,lineHeight=18.sp)
+        ExpandableHint("不会修改手机内容，也不持续同步。传输时请留在此页；切后台或离开会停止，可重新扫码。",color=palette.contentSecondary,fontSize=12.sp,lineHeight=18.sp)
         if(transfer.busy) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             TextButton(transfer::cancel){Text("停止传输",color=palette.content)}

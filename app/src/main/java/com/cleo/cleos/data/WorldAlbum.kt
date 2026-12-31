@@ -58,7 +58,7 @@ class WorldAlbum(private val db: AppDatabase, private val images: ImageStore,
         check(expected.companionId == ta && db.worldAlbum().photo(expected.id) == expected) { "照片已变化，请重新打开" }
         start()
     }
-    suspend fun permit(ta: Long, createdAt: Long, revision: Long, action: suspend () -> Unit) = lock.withLock {
+    suspend fun <T> permit(ta: Long, createdAt: Long, revision: Long, action: suspend () -> T): T = lock.withLock {
         allowed(ta, createdAt, revision); action()
     }
     suspend fun remove(ta: Long, createdAt: Long, revision: Long, expected: WorldAlbumPhotoEntity) = lock.withLock {

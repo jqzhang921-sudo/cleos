@@ -128,12 +128,32 @@ class ForeignFileTest {
         val school = out.lore[0]
         assertEquals("世界观", school.book)
         assertEquals("学校", school.title)
-        assertEquals(listOf("学校", "大学", "宿舍"), school.keys)
+        assertEquals(listOf("学校", "大学"), school.keys)
+        assertEquals(listOf("宿舍"), school.trigger.secondary)
+        assertNull(school.trigger.condition)
         assertEquals("学校在海边", school.content)
         assertEquals(3, school.position)
         assertTrue(school.enabled)
         // Switched off in the app it came from stays switched off here.
         assertTrue(!out.lore[1].enabled)
+    }
+
+    @Test
+    fun nativeSillyTavernEntriesKeepActivationFields() {
+        val results = ForeignFile.read("""
+            {"name":"港城","entries":{
+              "1":{"key":["旧港"],"keysecondary":["雾潮","退潮"],"selective":true,"selectiveLogic":3,
+                   "order":52,"disable":true,"comment":"航线","content":"航线穿过外堤。"},
+              "2":{"constant":true,"order":100,"comment":"世界规则","content":"港城用星历。"}
+            }}
+        """.trimIndent()).lore.associateBy { it.title }
+        val route = results.getValue("航线")
+        assertEquals(listOf("旧港"), route.keys)
+        assertEquals(listOf("雾潮", "退潮"), route.trigger.secondary)
+        assertEquals(LoreCondition.ALL, route.trigger.condition)
+        assertEquals(52, route.position)
+        assertTrue(!route.enabled)
+        assertTrue(results.getValue("世界规则").trigger.constant)
     }
 
     @Test

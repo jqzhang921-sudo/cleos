@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.settings
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -33,7 +34,7 @@ internal fun WakeActivitySection(vm: SettingsViewModel) {
     val palette = LocalGlassPalette.current
     Section("主动消息记录") {
         if (records.isEmpty()) {
-            Text("这里会记录之后的唤醒：发了消息、选择安静或被规则跳过，都能看到。", color = palette.contentSecondary, fontSize = 13.sp, lineHeight = 19.sp)
+            ExpandableHint("这里会记录之后的唤醒：发了消息、选择安静或被规则跳过，都能看到。", color = palette.contentSecondary, fontSize = 13.sp, lineHeight = 19.sp)
         } else {
             val latest = records.first()
             Text("最近：${WakeActivityText.source(latest.source)} · ${WakeActivityText.status(latest)}", color = palette.content, fontSize = 14.sp)
@@ -70,7 +71,7 @@ internal fun WakeActivitySection(vm: SettingsViewModel) {
                         if (currentPage + 1 < pages) Chip("更早的记录", selected = false) { page = currentPage + 1 }
                     }
                 }
-                Text("展示最近 30 条，本机保留最近 100 条。只记录执行状态和工具名称，不展示隐藏思考、工具参数或日记正文；不增加模型请求。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+                ExpandableHint("展示最近 30 条，本机保留最近 100 条。只记录执行状态和工具名称，不展示隐藏思考、工具参数或日记正文；不增加模型请求。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
             }
         }
     }

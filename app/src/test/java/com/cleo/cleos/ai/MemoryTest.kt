@@ -1,7 +1,9 @@
 package com.cleo.cleos.ai
 
 import com.cleo.cleos.data.AppSettings
+import com.cleo.cleos.data.ForeignMemory
 import com.cleo.cleos.data.MemoryDetails
+import com.cleo.cleos.data.MemoryRules
 import com.cleo.cleos.data.db.CompanionEntity
 import com.cleo.cleos.data.db.MemoryDao
 import com.cleo.cleos.data.db.MemoryEntity
@@ -71,6 +73,39 @@ class MemoryTest {
         assertEquals("没成：没找到这一条", act("""{"action":"open","id":$id}""", ta = 2).note)
         assertEquals("没成：没找到这一条", act("""{"action":"forget","id":$id}""", ta = 2).note)
         assertEquals(1, dao.rows.size)
+    }
+
+    @Test
+    fun userNamedCategoryIsReusableScopedAndKeepsTenAutomaticTopics() {
+        assertEquals(10, MemoryKinds.PER_KIND)
+        val custom = requireNotNull(MemoryKinds.custom("  Reading Club  "))
+        val seed = MemoryEntity(id = 1, companionId = 1, kind = custom.key, name = "读书会", summary = "一起读书", createdAt = 1, updatedAt = 1)
+        dao.rows += seed
+        assertEquals(custom, MemoryKinds.of(seed.kind))
+        assertEquals(custom, MemoryKinds.resolve("reading club", dao.rows))
+        assertTrue(act("""{"action":"search_topics"}""").result.contains("custom:Reading Club"))
+        assertFalse(act("""{"action":"search_topics"}""", ta = 2).result.contains("Reading Club"))
+        val unknown = """{"action":"remember","category":"custom:Reading Club","name":"新书","summary":"一本小说"}"""
+        assertEquals("没成：没说记在哪一类", act(unknown, ta = 2).note)
+        for (i in 2..10) {
+            assertTrue(act("""{"action":"remember","category":"Reading Club","name":"项目$i","summary":"读书计划$i"}""").note.startsWith("记下了"))
+        }
+        assertEquals(10, dao.rows.count { it.kind == custom.key })
+        assertEquals("没成：这一类记满了", act(unknown).note)
+        assertEquals("记下了「称呼」", act("""{"action":"remember","category":"profile","name":"称呼","summary":"小名"}""").note)
+    }
+
+    @Test
+    fun customCategorySurvivesBackupAndDisplaysItsName() {
+        val key = requireNotNull(MemoryKinds.custom("共同经历")).key
+        val row = MemoryEntity(id = 1, companionId = 1, kind = key, name = "看展", summary = "一起看过画展", createdAt = 1, updatedAt = 1)
+        val restored = MemoryRules.decode(MemoryRules.encode(listOf(row))).single()
+        assertTrue(MemoryRules.valid(restored))
+        assertEquals(row, restored)
+        assertTrue(MemoryDigest.forChat(listOf(restored), zone)!!.contains("\n共同经历：\n"))
+        assertEquals(key, ForeignMemory.parse("""[{"name":"看展","summary":"一起看过画展","kind":"$key"}]""").single().kind)
+        assertNull(MemoryKinds.custom("关于你"))
+        assertNull(MemoryKinds.custom("名字\n第二行"))
     }
 
     @Test

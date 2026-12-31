@@ -17,7 +17,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import coil3.compose.AsyncImage
+import com.cleo.cleos.ui.chat.ChatPicture
+import androidx.compose.ui.unit.dp
 import com.cleo.cleos.ui.common.appContainer
 
 /** A picture on its own: pinch or double-tap to zoom, tap to go back. */
@@ -46,7 +47,7 @@ fun ImageViewerScreen(file: String, onBack: () -> Unit) {
                 )
             },
     ) {
-        AsyncImage(
+        ChatPicture(edge = 720.dp,
             model = c.images.file(file),
             contentDescription = null,
             contentScale = ContentScale.Fit,

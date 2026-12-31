@@ -2,7 +2,7 @@ package com.cleo.cleos.data
 
 import com.cleo.cleos.data.db.CompanionEntity
 
-/** An expression preference, never a client-side text splitter or a permission to send. */
+/** Per-TA preference for how private text replies are presented. */
 enum class MessageStyle(val id: String, val title: String, val description: String) {
     Natural("natural", "自然发送", "日常聊天可以分条，认真、连贯的表达保留为一条。"),
     Separate("separate", "偏好分条", "几个独立意思尽量分开发送，完整长文仍可保持一条。"),

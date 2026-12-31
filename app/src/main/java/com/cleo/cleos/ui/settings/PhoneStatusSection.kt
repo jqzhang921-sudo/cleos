@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.settings
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -59,7 +60,7 @@ internal fun PhoneStatusSection(vm: SettingsViewModel, settings: AppSettings) {
     }
     ListCard("手机状态") {
         Text("默认关闭 · 所有 TA 共用，仅限私聊", color = palette.contentSecondary, fontSize = 12.sp)
-        Text("开启后，TA 查询的数据会发送到其配置的模型接口，并保存在这次聊天的工具记录里。应用明细需单独开启，不会读取屏幕或聊天内容。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+        ExpandableHint("开启后，TA 查询的数据会发送到其配置的模型接口，并保存在这次聊天的工具记录里。应用明细需单独开启，不会读取屏幕或聊天内容。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
         ExplainedSwitch("让 TA 看电量", "剩余电量与充电状态", null, ToolGroup.PhoneBattery in settings.tools) { on ->
             if (on) consent = "battery" else vm.setTool(ToolGroup.PhoneBattery, false)
         }
@@ -97,7 +98,7 @@ internal fun PhoneStatusSection(vm: SettingsViewModel, settings: AppSettings) {
                 }
             }) { Text(if (busy) "正在本机查询…" else "本机查看当前状态") }
             preview?.let { Text(it, color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp) }
-            Text("本机查看不调用模型。TA 只在需要时查询，不会因此常驻监测或增加主动消息频率。关闭后不再提供新数据，已经发出的聊天记录不会自动撤回。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+            ExpandableHint("本机查看不调用模型。TA 只在需要时查询，不会因此常驻监测或增加主动消息频率。关闭后不再提供新数据，已经发出的聊天记录不会自动撤回。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
         }
     }
     consent?.let { kind ->

@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.TabScrollColumn
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -56,8 +57,8 @@ internal fun WorldWishlist(ta: CompanionEntity?, wishes: List<WorldWishEntity>, 
         item {
             WorldPanel {
                 Text("书架之外，还想读点什么", color = p.content, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Text("TA 在书房里可以留下一本想读的书和理由。每 24 小时最多提出一本，最多保留 10 条待添加或暂缓请求、100 条历史；你不需要立即回应，也不会自动购买、下载或发消息。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 22.sp)
-                Text("书名和作者最初由模型提出，尚未核实。可以查询公开书目后自己确认；添加文件后，再关联书架里对应的读物。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 22.sp)
+                ExpandableHint("TA 在书房里可以留下一本想读的书和理由。每 24 小时最多提出一本，最多保留 10 条待添加或暂缓请求、100 条历史；你不需要立即回应，也不会自动购买、下载或发消息。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 22.sp)
+                ExpandableHint("书名和作者最初由模型提出，尚未核实。可以查询公开书目后自己确认；添加文件后，再关联书架里对应的读物。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 22.sp)
             }
         }
         item {

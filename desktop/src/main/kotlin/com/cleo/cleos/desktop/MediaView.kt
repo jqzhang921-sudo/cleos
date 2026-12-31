@@ -88,25 +88,3 @@ internal val LocalAudioPlayback=staticCompositionLocalOf<AudioPlayback?> {null}
         Text(when { !exists->"录音文件缺失";!current?.error.isNullOrBlank()->current!!.error;current?.playing==true->"%02d:%02d · 本地播放".format(seconds/60,seconds%60);else->"本地录音 · 不上传到模型"},fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
-
-@Composable internal fun ImportedRecordsDialog(title: String, memories: List<ImportedMemory>, lore: List<ImportedLore>, dismiss: () -> Unit) {
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.width(540.dp).heightIn(max = 680.dp), shape = RoundedCornerShape(24.dp)) {
-            Column(Modifier.padding(24.dp)) {
-                Text(title, fontSize = 20.sp)
-                Text("从手机保留的记录，当前以只读方式查看。", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    memories.forEach { m -> Column {
-                        Text((if (m.pinned) "置顶 · " else "") + m.title, fontSize = 15.sp)
-                        androidx.compose.foundation.text.selection.SelectionContainer { Text((listOf(m.summary) + m.details).joinToString("\n"), fontSize = 13.sp) }
-                    } }
-                    lore.forEach { entry -> Column {
-                        Text(entry.title + if (!entry.enabled) "（未启用）" else "", fontSize = 15.sp)
-                        androidx.compose.foundation.text.selection.SelectionContainer { Text(entry.content, fontSize = 13.sp) }
-                    } }
-                }
-                TextButton(dismiss, Modifier.align(androidx.compose.ui.Alignment.End)) { Text("关闭记录") }
-            }
-        }
-    }
-}

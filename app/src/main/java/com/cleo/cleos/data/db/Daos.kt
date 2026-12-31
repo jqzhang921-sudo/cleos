@@ -7,7 +7,15 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Upsert
+import com.cleo.cleos.data.LongChatText
 import kotlinx.coroutines.flow.Flow
+
+private const val MESSAGE_READ_COLUMNS = "m.id, m.conversationId, m.role, " +
+    "CASE WHEN length(CAST(m.content AS BLOB)) > " + LongChatText.MAX_ROW_TEXT_BYTES +
+    " THEN substr(m.content, 1, " + LongChatText.PREVIEW_CHARS + ") || char(10) || '" + LongChatText.STORED_PREVIEW +
+    "' ELSE m.content END AS content, " +
+    "m.createdAt, m.error, m.toolCalls, m.reasoning, m.toolCallId, m.note, m.images, m.audio, m.thought, m.quote, " +
+    "m.proactive, m.reactions, m.call, m.diaryRequestId, m.feedShare, m.usage, m.document, m.letterId, m.letterRequested, m.webSources, m.callChat"
 
 @Dao
 interface CompanionDao {
@@ -41,6 +49,9 @@ interface FreeTopicDao {
     @Query("SELECT * FROM free_topics WHERE companionId = :id")
     suspend fun get(id: Long): FreeTopicStateEntity?
 
+    @Query("SELECT nextAt FROM free_topics WHERE companionId = :id")
+    fun observeNextAt(id: Long): Flow<Long?>
+
     @Upsert
     suspend fun put(state: FreeTopicStateEntity)
 
@@ -72,6 +83,9 @@ interface ConversationDao {
     @Query("SELECT * FROM conversations WHERE companionId = :companionId ORDER BY updatedAt DESC LIMIT 1")
     suspend fun latestFor(companionId: Long): ConversationEntity?
 
+    @Query("SELECT * FROM conversations WHERE companionId = :companionId AND roleplay = 0 ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun latestEverydayFor(companionId: Long): ConversationEntity?
+
     @Query("SELECT id FROM conversations WHERE companionId = :companionId")
     suspend fun idsFor(companionId: Long): List<Long>
 
@@ -95,6 +109,9 @@ interface ConversationDao {
 
     @Query("UPDATE conversations SET title = :title WHERE id = :id")
     suspend fun rename(id: Long, title: String)
+
+    @Query("UPDATE conversations SET autoLore = :autoLore, roleplay = :roleplay, scene = :scene WHERE id = :id AND companionId = :owner")
+    suspend fun setScene(id: Long, owner: Long, autoLore: Boolean, roleplay: Boolean, scene: String?): Int
 
     @Query("UPDATE conversations SET followUpMessageId = :anchor, followUpAt = :at WHERE id = :id")
     suspend fun planFollowUp(id: Long, anchor: Long, at: Long)
@@ -134,24 +151,38 @@ interface ConversationDao {
 
 @Dao
 interface MessageDao {
+    @Query("SELECT substr(CAST(content AS BLOB), :offset, :count) FROM messages WHERE id = :id")
+    suspend fun contentBytes(id: Long, offset: Int, count: Int): ByteArray?
+
     @Query("UPDATE messages SET toolCalls = :calls WHERE id = :id")
     suspend fun setToolCalls(id: Long, calls: String)
     @Query("UPDATE messages SET toolCalls = NULL, reasoning = NULL WHERE id IN (:ids)")
     suspend fun clearToolCalls(ids: List<Long>)
 
-    @Query("SELECT MAX(m.createdAt) FROM messages m JOIN conversations c ON c.id = m.conversationId WHERE c.companionId = :companionId AND m.role = 'user' AND m.note IS NULL")
+    @Query("SELECT MAX(m.createdAt) FROM messages m JOIN conversations c ON c.id = m.conversationId WHERE c.companionId = :companionId AND c.roleplay = 0 AND m.role = 'user' AND m.note IS NULL")
     suspend fun lastUserFor(companionId: Long): Long?
 
-    @Query("SELECT MAX(m.createdAt) FROM messages m JOIN conversations c ON c.id = m.conversationId WHERE c.companionId = :companionId AND m.role IN ('user', 'assistant', 'pat', 'call') AND m.note IS NULL")
+    @Query("SELECT MAX(m.createdAt) FROM messages m JOIN conversations c ON c.id = m.conversationId WHERE c.companionId = :companionId AND c.roleplay = 0 AND m.role IN ('user', 'assistant', 'pat', 'call') AND m.note IS NULL")
     suspend fun lastActivityFor(companionId: Long): Long?
 
-    @Query("SELECT * FROM messages WHERE conversationId = :id ORDER BY createdAt, id")
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE conversationId = :id ORDER BY createdAt, id")
     suspend fun forFavorite(id: Long): List<MessageEntity>
 
-    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt, id")
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE conversationId = :conversationId ORDER BY createdAt, id")
     fun observe(conversationId: Long): Flow<List<MessageEntity>>
 
-    @Query("SELECT * FROM messages WHERE id = :id")
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE conversationId = :conversationId " +
+        "AND m.id > :after AND ((m.role IN ('assistant','user') AND m.note IS NULL) " +
+        "OR (m.role = 'note' AND m.content LIKE 'summon:%')) ORDER BY m.id DESC LIMIT 12")
+    fun summonMessages(conversationId: Long, after: Long): Flow<List<MessageEntity>>
+
+    @Query("SELECT COALESCE(MAX(id),0) FROM messages WHERE conversationId = :conversationId")
+    suspend fun summonCursor(conversationId: Long): Long
+
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE role = 'assistant' AND error IS NULL AND createdAt >= :since ORDER BY id")
+    fun observeNewAssistantMessages(since: Long): Flow<List<MessageEntity>>
+
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE id = :id")
     suspend fun get(id: Long): MessageEntity?
 
     /** The pictures of one conversation's messages, to delete the files along with it. */
@@ -167,7 +198,7 @@ interface MessageDao {
 
     /** The person's latest message with pictures in a conversation: what "this photo" means. */
     @Query(
-        "SELECT * FROM messages WHERE conversationId = :conversationId AND role = 'user' AND images IS NOT NULL " +
+        "SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE conversationId = :conversationId AND role = 'user' AND images IS NOT NULL " +
             "ORDER BY createdAt DESC, id DESC LIMIT 1",
     )
     suspend fun latestWithImages(conversationId: Long): MessageEntity?
@@ -190,28 +221,55 @@ interface MessageDao {
 
     /** What was said with one TA lately, across their conversations, newest first: a letter's material. */
     @Query(
-        "SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversationId " +
-            "WHERE c.companionId = :companionId AND m.role IN ('user', 'assistant') AND m.note IS NULL " +
+        "SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m JOIN conversations c ON c.id = m.conversationId " +
+            "WHERE c.companionId = :companionId AND c.roleplay = 0 AND m.role IN ('user', 'assistant') AND m.note IS NULL " +
             "AND m.error IS NULL AND m.content != '' ORDER BY m.createdAt DESC, m.id DESC LIMIT :limit",
     )
     suspend fun saidLately(companionId: Long, limit: Int): List<MessageEntity>
 
+    @Query(
+        "SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m JOIN conversations c ON c.id = m.conversationId " +
+            "WHERE c.companionId = :owner AND c.roleplay = 0 AND c.importSource IN (:sources) " +
+            "AND m.role IN ('user','assistant') AND m.note IS NULL AND m.error IS NULL " +
+            "AND m.letterId IS NULL AND m.call IS NULL AND m.feedShare IS NULL " +
+            "AND TRIM(m.content) != '' ORDER BY m.createdAt DESC, m.id DESC LIMIT :limit",
+    )
+    suspend fun recentImportedText(owner: Long, sources: List<String>, limit: Int): List<MessageEntity>
+
     /** How much the person has said to one TA since [since]. */
     @Query(
         "SELECT COUNT(*) FROM messages m JOIN conversations c ON c.id = m.conversationId " +
-            "WHERE c.companionId = :companionId AND m.role = 'user' AND m.note IS NULL AND m.createdAt > :since",
+            "WHERE c.companionId = :companionId AND c.roleplay = 0 AND m.role = 'user' AND m.note IS NULL AND m.createdAt > :since",
     )
     suspend fun saidSince(companionId: Long, since: Long): Int
 
     /** One TA's requests to see a secret, from any of their conversations, oldest first. */
     @Query(
-        "SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversationId " +
+        "SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m JOIN conversations c ON c.id = m.conversationId " +
             "WHERE c.companionId = :companionId AND m.role = 'request' ORDER BY m.createdAt, m.id",
     )
     suspend fun requestsBy(companionId: Long): List<MessageEntity>
 
     @Query("UPDATE messages SET content = :content WHERE id = :id")
     suspend fun setContent(id: Long, content: String)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE conversationId = :id AND role = 'note' AND content = :content)")
+    suspend fun containsWalletCard(id: Long, content: String): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversationId WHERE c.companionId = :owner AND m.role = 'note' AND m.note = :label)")
+    suspend fun hasPendingWalletApplication(owner: Long, label: String): Boolean
+
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE conversationId = :conversation AND role = 'note' AND note IN (:labels) AND instr(content, :operation) > 0 ORDER BY id DESC LIMIT 1")
+    suspend fun walletApplication(conversation: Long, labels: List<String>, operation: String): MessageEntity?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE role = 'note' AND note IN (:labels))")
+    suspend fun hasWalletApplications(labels: List<String>): Boolean
+
+    @Query("UPDATE messages SET content = :content, note = :label WHERE id = :id")
+    suspend fun updateWalletApplication(id: Long, content: String, label: String)
+
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m JOIN conversations c ON c.id = m.conversationId WHERE c.companionId = :owner AND m.createdAt >= :from AND m.createdAt < :until AND m.error IS NULL AND ((m.note IS NULL AND m.role IN ('user', 'assistant', 'call')) OR (m.role = 'tool' AND m.images IS NOT NULL))")
+    suspend fun walletMonth(owner: Long, from: Long, until: Long): List<MessageEntity>
 
     @Query("UPDATE messages SET reactions = :reactions WHERE id = :id")
     suspend fun setReactions(id: Long, reactions: String?)
@@ -228,7 +286,7 @@ interface MessageDao {
     suspend fun setPat(id: Long, content: String, at: Long)
 
     /** The newest [limit] messages, newest first. Callers reverse them for the API. */
-    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt DESC, id DESC LIMIT :limit")
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE conversationId = :conversationId ORDER BY createdAt DESC, id DESC LIMIT :limit")
     suspend fun newest(conversationId: Long, limit: Int): List<MessageEntity>
 
     // Finding things said with one TA, across their conversations. What the chat draws as
@@ -236,7 +294,7 @@ interface MessageDao {
 
     /** Those with [pattern] in them (a LIKE pattern, \ escaping), newest first; [role] null for both sides. */
     @Query(
-        "SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversationId LEFT JOIN letters l ON l.id = m.letterId AND l.companionId = c.companionId AND l.deliverAt IS NOT NULL " +
+        "SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m JOIN conversations c ON c.id = m.conversationId LEFT JOIN letters l ON l.id = m.letterId AND l.companionId = c.companionId AND l.deliverAt IS NOT NULL " +
             "WHERE c.companionId = :companionId AND m.role IN ('user', 'assistant') AND m.note IS NULL " +
             "AND m.error IS NULL AND (m.content LIKE :pattern ESCAPE '\\' OR l.content LIKE :pattern ESCAPE '\\' OR l.title LIKE :pattern ESCAPE '\\') AND (:role IS NULL OR m.role = :role) " +
             "ORDER BY m.createdAt DESC, m.id DESC LIMIT :limit",
@@ -244,24 +302,37 @@ interface MessageDao {
     suspend fun search(companionId: Long, pattern: String, role: String?, limit: Int): List<MessageEntity>
 
     /** Tool retrieval: bounded, dated, private and scoped by the actual conversation owner. */
-    @Query("SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversationId " +
-        "WHERE c.companionId = :owner AND m.role IN ('user','assistant') AND m.note IS NULL AND m.error IS NULL " +
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m JOIN conversations c ON c.id = m.conversationId " +
+        "WHERE c.companionId = :owner AND c.roleplay = 0 AND m.role IN ('user','assistant') AND m.note IS NULL AND m.error IS NULL " +
         "AND m.letterId IS NULL AND m.content != '' AND m.content LIKE :pattern ESCAPE '\\' " +
         "AND m.createdAt >= :from AND m.createdAt < :until AND (:role IS NULL OR m.role = :role) " +
         "ORDER BY m.createdAt DESC, m.id DESC LIMIT :limit")
     suspend fun recall(owner: Long, pattern: String, from: Long, until: Long, role: String?, limit: Int): List<MessageEntity>
 
-    @Query("SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversationId " +
-        "WHERE c.companionId = :owner AND m.id = :id AND m.role IN ('user','assistant') AND m.note IS NULL " +
-        "AND m.error IS NULL AND m.letterId IS NULL AND m.content != ''")
-    suspend fun recallMessage(owner: Long, id: Long): MessageEntity?
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m JOIN conversations c ON c.id = m.conversationId " +
+        "WHERE c.companionId = :owner AND c.id != :conversation AND c.roleplay = 0 AND m.role IN ('user','assistant') " +
+        "AND m.note IS NULL AND m.error IS NULL AND m.letterId IS NULL AND m.call IS NULL AND m.feedShare IS NULL " +
+        "AND m.content LIKE :pattern ESCAPE '\\' AND m.createdAt < :until " +
+        "ORDER BY m.createdAt DESC, m.id DESC LIMIT :limit")
+    suspend fun recallOtherWindows(owner: Long, conversation: Long, pattern: String, until: Long, limit: Int): List<MessageEntity>
 
-    @Query("SELECT * FROM messages WHERE conversationId = :conversation AND role IN ('user','assistant') " +
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m JOIN conversations c ON c.id = m.conversationId " +
+        "WHERE c.id = :conversation AND c.companionId = :owner AND c.roleplay = 0 AND m.role IN ('user','assistant') " +
+        "AND m.note IS NULL AND m.error IS NULL AND m.letterId IS NULL AND m.call IS NULL AND m.feedShare IS NULL " +
+        "AND m.content != '' AND m.createdAt < :until ORDER BY m.createdAt DESC, m.id DESC LIMIT :limit")
+    suspend fun switchContext(owner: Long, conversation: Long, until: Long, limit: Int): List<MessageEntity>
+
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m JOIN conversations c ON c.id = m.conversationId " +
+        "WHERE c.companionId = :owner AND (:includeStory OR c.roleplay = 0) AND m.id = :id AND m.role IN ('user','assistant') AND m.note IS NULL " +
+        "AND m.error IS NULL AND m.letterId IS NULL AND m.content != ''")
+    suspend fun recallMessage(owner: Long, id: Long, includeStory: Boolean = false): MessageEntity?
+
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE conversationId = :conversation AND role IN ('user','assistant') " +
         "AND note IS NULL AND error IS NULL AND letterId IS NULL AND content != '' " +
         "AND (createdAt < :at OR (createdAt = :at AND id < :id)) ORDER BY createdAt DESC, id DESC LIMIT 2")
     suspend fun recallBefore(conversation: Long, at: Long, id: Long): List<MessageEntity>
 
-    @Query("SELECT * FROM messages WHERE conversationId = :conversation AND role IN ('user','assistant') " +
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE conversationId = :conversation AND role IN ('user','assistant') " +
         "AND note IS NULL AND error IS NULL AND letterId IS NULL AND content != '' " +
         "AND (createdAt > :at OR (createdAt = :at AND id > :id)) ORDER BY createdAt, id LIMIT 2")
     suspend fun recallAfter(conversation: Long, at: Long, id: Long): List<MessageEntity>
@@ -276,7 +347,7 @@ interface MessageDao {
 
     /** The first of them in [from, to): where a day of the calendar opens. */
     @Query(
-        "SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversationId " +
+        "SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m JOIN conversations c ON c.id = m.conversationId " +
             "WHERE c.companionId = :companionId AND m.role IN ('user', 'assistant') AND m.note IS NULL " +
             "AND m.error IS NULL AND (m.content != '' OR m.images IS NOT NULL OR m.audio IS NOT NULL) " +
             "AND m.createdAt >= :from AND m.createdAt < :to ORDER BY m.createdAt, m.id LIMIT 1",
@@ -285,12 +356,12 @@ interface MessageDao {
 
     /** The messages after a point in the conversation (a time, then an id: the order they are read in), oldest first. */
     @Query(
-        "SELECT * FROM messages WHERE conversationId = :conversationId " +
+        "SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE conversationId = :conversationId " +
             "AND (createdAt > :at OR (createdAt = :at AND id > :id)) ORDER BY createdAt, id",
     )
     suspend fun after(conversationId: Long, at: Long, id: Long): List<MessageEntity>
 
-    @Query("SELECT * FROM messages WHERE conversationId = :conversation AND (createdAt > :at OR (createdAt = :at AND id >= :id)) ORDER BY createdAt,id")
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE conversationId = :conversation AND (createdAt > :at OR (createdAt = :at AND id >= :id)) ORDER BY createdAt,id")
     suspend fun tail(conversation: Long, at: Long, id: Long): List<MessageEntity>
 
     @Query("DELETE FROM messages WHERE conversationId = :conversation AND (createdAt > :at OR (createdAt = :at AND id >= :id))")
@@ -301,14 +372,14 @@ interface MessageDao {
 
     /** What the TA said on its own here from [since] on, oldest first: what a wake just sent. */
     @Query(
-        "SELECT * FROM messages WHERE conversationId = :conversationId AND role = 'assistant' AND proactive = 1 " +
+        "SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE conversationId = :conversationId AND role = 'assistant' AND proactive = 1 " +
             "AND error IS NULL AND (content != '' OR letterId IS NOT NULL) AND createdAt >= :since ORDER BY createdAt, id",
     )
     suspend fun proactiveSince(conversationId: Long, since: Long): List<MessageEntity>
 
     /** What the TA said here from [since] on, oldest first: a reply just written, for its notification. */
     @Query(
-        "SELECT * FROM messages WHERE conversationId = :conversationId AND role = 'assistant' " +
+        "SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE conversationId = :conversationId AND role = 'assistant' " +
             "AND error IS NULL AND (content != '' OR letterId IS NOT NULL) AND createdAt >= :since ORDER BY createdAt, id",
     )
     suspend fun repliedSince(conversationId: Long, since: Long): List<MessageEntity>
@@ -332,18 +403,18 @@ interface MessageDao {
     suspend fun deleteCall(id: Long)
 
     /** Every phone call's row: the ones left open by the app stopping mid-call are closed with these. */
-    @Query("SELECT * FROM messages WHERE role = 'call'")
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE role = 'call'")
     suspend fun calls(): List<MessageEntity>
 
     /** These rows, those still there. */
-    @Query("SELECT * FROM messages WHERE id IN (:ids)")
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m WHERE id IN (:ids)")
     suspend fun byIds(ids: Collection<Long>): List<MessageEntity>
 
     /** When the last thing in a call was said; null when nothing was. */
     @Query("SELECT MAX(createdAt) FROM messages WHERE call = :callId")
     suspend fun lastInCall(callId: Long): Long?
 
-    @Query("SELECT * FROM messages")
+    @Query("SELECT " + MESSAGE_READ_COLUMNS + " FROM messages m")
     suspend fun all(): List<MessageEntity>
 
     @Insert
@@ -355,6 +426,9 @@ interface MessageDao {
 
 @Dao
 interface DiaryDao {
+    @Query("SELECT MAX(createdAt) FROM diary_entries WHERE author = 'ai' AND companionId = :companionId")
+    suspend fun latestOwnEntry(companionId: Long): Long?
+
     @Query("SELECT * FROM diary_entries ORDER BY day DESC, createdAt DESC")
     fun observeAll(): Flow<List<DiaryEntryEntity>>
 
@@ -602,6 +676,9 @@ interface WakeDao {
 
 @Dao
 interface LetterDao {
+    @Query("SELECT id FROM letters WHERE author='ai' AND sourceType='retrospective' AND chatPosted=0 AND deliverAt<=:now AND (readAt IS NULL OR envelope IS NOT NULL) ORDER BY deliverAt,id")
+    suspend fun dueEnvelopes(now: Long): List<Long>
+
     @Query("UPDATE letters SET replyTo = NULL WHERE sourceType = 'instant' AND replyTo = :letterId")
     suspend fun detachReplies(letterId: Long)
     @Query("SELECT * FROM letters WHERE companionId = :companionId AND sourceType = 'instant' AND author = 'me' AND deliverAt IS NULL ORDER BY createdAt DESC, id DESC LIMIT 1")

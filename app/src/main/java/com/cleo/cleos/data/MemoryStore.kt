@@ -21,12 +21,16 @@ class MemoryStore(private val db:AppDatabase,private val clock:()->Long=System::
             require(before.none { it.pinned }) { "钉住的记忆不能自动修改" }
             val blocked=log.blocks(owner).map{it.factHash}.toSet()
             require(after.none { MemoryRules.hashes(it).any(blocked::contains) }) { "这项内容已被要求遗忘，不能原样自动记回；如需重新记住，请用户手动添加" }
-            val unchanged=db.memories().allFor(owner).filterNot { m->before.any { it.id==m.id } }
+            val existing=db.memories().allFor(owner)
+            val unchanged=existing.filterNot { m->before.any { it.id==m.id } }
+            require(after.none { row -> MemoryKinds.isCustom(row.kind) && existing.none { it.kind == row.kind } }) {
+                "这个自定义分类已不存在，请重新选择"
+            }
             require(after.none { row->row.id==0L && unchanged.any { old->old.kind==row.kind && MemoryRules.normalize(old.name)==MemoryRules.normalize(row.name) } }) {
                 "同名话题已由另一轮写入，请重新打开已有记忆，不要重复创建"
             }
             val final=unchanged+after
-            require(final.groupBy { it.kind }.all { (kind,rs)->rs.size<=maxOf(MemoryKinds.PER_KIND,db.memories().allFor(owner).count{it.kind==kind}) }) { "这一类记满了，请先整理" }
+            require(final.groupBy { it.kind }.all { (kind,rs)->rs.size<=maxOf(MemoryKinds.PER_KIND,existing.count{it.kind==kind}) }) { "这一类记满了，请先整理" }
         } else log.unblock(owner,after.flatMap(MemoryRules::hashes))
         before.filterNot { b->after.any { it.id==b.id } }.forEach { db.memories().delete(it.id) }
         return after.map { row ->
@@ -57,7 +61,8 @@ class MemoryStore(private val db:AppDatabase,private val clock:()->Long=System::
     suspend fun apply(owner:Long,id:Long) = db.withTransaction {
         val event=requireNotNull(log.get(owner,id)) { "这条建议已移除" };require(event.state=="pending") { "这条建议已处理" }
         val before=MemoryRules.decode(event.beforeRows);require(before.none{it.pinned}) { "请先手动处理钉住的记忆" }
-        val after=writeRows(owner,before,MemoryRules.decode(event.afterRows).map{it.copy(updatedAt=clock())},"user")
+        val actor = if (event.actor == "organizer" && event.action == "remember") event.actor else "user"
+        val after=writeRows(owner,before,MemoryRules.decode(event.afterRows).map{it.copy(updatedAt=clock())},actor)
         log.update(event.copy(state="applied",afterRows=MemoryRules.encode(after)))
     }
     suspend fun dismiss(owner:Long,id:Long) = db.withTransaction {
@@ -85,8 +90,8 @@ class MemoryStore(private val db:AppDatabase,private val clock:()->Long=System::
         var changed=true
         while(changed) { changed=false;events.filterNot{it in erase}.forEach { e ->
             val related=MemoryRules.decode(e.beforeRows)+MemoryRules.decode(e.afterRows)
-            if(related.any{it.id in ids || MemoryRules.hashes(it).any(forgotten::contains)}) {
-                erase+=e;ids+=related.map{it.id};forgotten+=related.flatMap(MemoryRules::hashes);changed=true
+                if(related.any{it.id in ids || MemoryRules.hashes(it).any(forgotten::contains)}) {
+                    erase+=e;ids+=related.mapNotNull{it.id.takeIf { id -> id > 0 }};forgotten+=related.flatMap(MemoryRules::hashes);changed=true
             }
         } }
         val facts=(listOf(memory)+erase.flatMap{MemoryRules.decode(it.beforeRows)+MemoryRules.decode(it.afterRows)}).flatMap(MemoryRules::hashes).distinct()

@@ -29,12 +29,18 @@ import com.cleo.cleos.data.McpServer
 import com.cleo.cleos.data.Companions
 import com.cleo.cleos.data.GlassMode
 import com.cleo.cleos.data.ImportException
+import com.cleo.cleos.data.ImageGenerationSettings
+import com.cleo.cleos.data.MessageTranslationRules
 import com.cleo.cleos.data.Pats
 import com.cleo.cleos.data.db.CompanionEntity
 import com.cleo.cleos.data.db.LaterEntity
 import com.cleo.cleos.data.db.LoreEntity
 import com.cleo.cleos.data.db.WakeEntity
 import com.cleo.cleos.ui.wallpaper.WallpaperAnalyzer
+import com.cleo.cleos.ui.wallpaper.StudioPaper
+import com.cleo.cleos.ui.wallpaper.importMotion
+import com.cleo.cleos.ui.wallpaper.motionFile
+import com.cleo.cleos.data.BubblePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -70,10 +76,14 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
 
     /** The TA's model, as edited. */
     val chat = EndpointFields(c, viewModelScope)
+    internal val chatGptAccount get() = c.chatGptAccount
+    internal val chatGptResponses get() = c.chatGptResponses
+    internal val chatGptUsage get() = c.chatGptUsage
 
     /** The model the TA has for words that are heard (CompanionEntity.spokenModelOn), and whether it is on. */
     val spoken = EndpointFields(c, viewModelScope, spoken = true)
     var spokenOn by mutableStateOf(false)
+    var chatRemark by mutableStateOf("")
     var aiName by mutableStateOf("")
     var userName by mutableStateOf("")
 
@@ -109,6 +119,8 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         private set
     var proactive by mutableStateOf(true)
         private set
+    var proactiveWithoutReply by mutableStateOf(false)
+        private set
 
     /** The person's usual day as the greetings read it (ai/Routine.kt); null until worked out. */
     var habits by mutableStateOf<Habits?>(null)
@@ -128,6 +140,19 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         private set
     var photoSelectionSaving by mutableStateOf(false)
         private set
+
+    internal suspend fun saveImageGeneration(config: ImageGenerationSettings, key: String): Boolean {
+        require(config.valid()) { "请填写有效的接口地址和生图模型" }
+        val normalized = config.copy(baseUrl = requireNotNull(config.root()).toString().trimEnd('/'), model = config.model.trim())
+        val name = requireNotNull(normalized.secretName())
+        val credential = key.trim()
+        if (credential.isNotEmpty()) {
+            require(credential.length <= 2_048 && inspectKeyDraft(credential).warning == null) { "请检查生图 API Key 是否完整" }
+            c.secrets.setSecret(name, credential)
+        }
+        c.settings.update { it.copy(imageGeneration = normalized) }
+        return c.secrets.secret(name).first()?.isNotBlank() == true
+    }
 
     fun setPhotoLibrary(library: com.cleo.cleos.data.PhotoLibrary) {
         if (photoTesting || photoSelectionSaving) return
@@ -206,6 +231,11 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    val nextFreeTopic: StateFlow<Long?> = snapshotFlow { companionId }
+        .flatMapLatest { c.db.freeTopics().observeNextAt(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val wakeActivity: StateFlow<List<com.cleo.cleos.data.db.WakeActivityEntity>> = snapshotFlow { companionId }
         .flatMapLatest { c.db.wakeActivities().observe(it) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -277,7 +307,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         snapshotFlow {
             listOf(
                 spokenOn,
-                aiName, userName, historySize, weatherCity, voiceBaseUrl, voiceModel,
+                aiName, chatRemark, userName, historySize, weatherCity, voiceBaseUrl, voiceModel,
                 voiceService, speechVoices.toMap(), minimaxGlobal, speechBaseUrl, speechModel, speechVoice, elevenVoice, elevenModel,
             )
         }
@@ -287,7 +317,8 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     /** Which TA the fields edit. Everything is set in one go, with nothing in between. */
-    private fun load(ta: CompanionEntity) {
+    private suspend fun load(ta: CompanionEntity) {
+        chatRemark = c.settings.current().chatRemarks[com.cleo.cleos.data.ChatNames.key(ta)].orEmpty()
         companionId = ta.id
         companionCreatedAt = ta.createdAt
         chat.load(ta.apiBaseUrl, ta.apiModel, ta.id)
@@ -313,6 +344,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         freeTopicQuietEnd = com.cleo.cleos.ai.FreeTopicRules.minute(ta.freeTopicQuietEnd, 480)
         deepThinking = ta.deepThinking
         proactive = ta.proactive
+        proactiveWithoutReply = ta.proactiveWithoutReply
     }
 
     private suspend fun persist() {
@@ -322,6 +354,8 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         val id = companionId
         val heardOn = spokenOn
         val name = aiName.trim()
+        val remarkKey = com.cleo.cleos.data.ChatNames.key(id, companionCreatedAt)
+        val remark = chatRemark
         val user = userName.trim()
         val history = historySize
         val city = weatherCity.trim()
@@ -333,7 +367,8 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         }
         val speech = speechSettings()
         c.settings.update {
-            speech(it.copy(userName = user, historySize = history, weatherCity = city, voiceBaseUrl = voiceUrl, voiceModel = voiceM))
+            speech(it.copy(chatRemarks = com.cleo.cleos.data.ChatNames.update(it.chatRemarks, remarkKey, remark),
+                userName = user, historySize = history, weatherCity = city, voiceBaseUrl = voiceUrl, voiceModel = voiceM))
         }
     }
 
@@ -370,6 +405,10 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         viewModelScope.launch { c.settings.update { it.copy(chatAvatars = on) } }
     }
 
+    fun setSquareChatAvatars(square: Boolean) {
+        viewModelScope.launch { c.settings.update { it.copy(squareChatAvatars = square) } }
+    }
+
     fun setAvatarEachMessage(on: Boolean) {
         viewModelScope.launch { c.settings.update { it.copy(avatarEachMessage = on) } }
     }
@@ -404,6 +443,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
             c.worldAlbumGallery.forget(id)
             c.worldAlbum.forget(id)
             c.companions.delete(id)
+            runCatching { c.coach.forget(id) }
             then()
         }
     }
@@ -544,6 +584,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     fun applyVoicePreset(p: VoicePreset) {
+        if (voiceBaseUrl != p.baseUrl) voiceKeyInput = ""
         voiceBaseUrl = p.baseUrl
         voiceModel = p.model
         voiceResult = null
@@ -710,8 +751,16 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         viewModelScope.launch { c.companions.update(id) { it.copy(proactive = on) } }
     }
 
+    fun chooseProactiveWithoutReply(on: Boolean) {
+        proactiveWithoutReply = on
+        val id = companionId
+        viewModelScope.launch { c.companions.update(id) { it.copy(proactiveWithoutReply = on) } }
+    }
+
     /** Whether notifications can reach the person at all (the app's switch, and on Android 13 the permission). */
     fun notificationsAllowed(): Boolean = c.notifier.allowed()
+
+    fun messageNotificationsAllowed(): Boolean = c.notifier.messagesAllowed()
 
     /** The permission is being asked for here: the app asks only once (see MainActivity). */
     fun markNotificationsAsked() {
@@ -721,6 +770,14 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     fun setTool(group: ToolGroup, on: Boolean) {
         viewModelScope.launch {
             c.settings.update { it.copy(tools = if (on) it.tools + group else it.tools - group) }
+        }
+    }
+
+    fun setQuietListening(key: String, minutes: Int) {
+        viewModelScope.launch {
+            c.settings.update { s ->
+                s.copy(quietListening = if (minutes == 0) s.quietListening - key else s.quietListening + (key to minutes))
+            }
         }
     }
 
@@ -764,51 +821,59 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
-    fun setWallpaper(uri: Uri) {
-        viewModelScope.launch {
-            wallpaperBusy = true
-            wallpaperError = null
-            try {
-                val old = settings.value.wallpaper
-                val stored = c.images.import(uri, maxEdge = 2560, prefix = "wallpaper-")
-                val tone = withContext(Dispatchers.Default) {
-                    c.images.thumbnail(stored.file)?.let { WallpaperAnalyzer.analyze(it) }
-                }
-                c.settings.update {
-                    it.copy(
-                        wallpaper = stored.file,
-                        wallpaperDark = tone?.dark,
-                        wallpaperHue = tone?.hue,
-                        wallpaperChroma = tone?.chroma,
-                        wallpaperTrough = tone?.trough,
-                        wallpaperPeak = tone?.peak,
-                    )
-                }
-                if (old != null && old != stored.file) c.images.delete(listOf(old))
-            } catch (e: Exception) {
-                wallpaperError = "这张图读不出来：${e.message ?: e.javaClass.simpleName}"
-            } finally {
-                wallpaperBusy = false
-            }
+    fun setWallpaper(uri: Uri) = changePaper { c.images.import(uri, maxEdge = 2560, prefix = "wallpaper-").file }
+
+    internal fun useStudioPaper(paper: StudioPaper) = changePaper(paper) {
+        val bitmap = paper.render()
+        try { c.images.save(bitmap, "wallpaper-") } finally { bitmap.recycle() }
+    }
+
+    fun useVideo(photo: Boolean = false, open: () -> java.io.InputStream?) = changePaper { c.images.importMotion(photo, open) }
+
+    fun wallpaperAudio(sound: Boolean) {
+        viewModelScope.launch { c.settings.update { it.copy(wallpaperSound = sound) } }
+    }
+
+    private suspend fun releasePaper(name: String?) {
+        if (name == null || !name.matches(Regex("(wallpaper|motion)-[a-fA-F0-9-]+[.](jpg|png)"))) return
+        val latest = c.settings.current()
+        if (latest.wallpaper == name || latest.bubblePresets.any { it.look?.file == name } ||
+            previousBubblePreset?.second?.look?.file == name) return
+        withContext(Dispatchers.IO) {
+            c.images.delete(listOf(name))
+            if (name.startsWith("motion-")) c.images.motionFile(name).delete()
         }
     }
 
-    fun resetWallpaper() {
+    private fun changePaper(paper: StudioPaper? = null, create: suspend () -> String?) {
+        if (wallpaperBusy) return
+        val id = companionId
+        wallpaperBusy = true
+        wallpaperError = null
         viewModelScope.launch {
-            val old = settings.value.wallpaper
-            c.settings.update {
-                it.copy(
-                    wallpaper = null,
-                    wallpaperDark = null,
-                    wallpaperHue = null,
-                    wallpaperChroma = null,
-                    wallpaperTrough = null,
-                    wallpaperPeak = null,
-                )
-            }
-            if (old != null) c.images.delete(listOf(old))
+            var newFile: String? = null
+            try {
+                val file = withContext(Dispatchers.IO) { create() }
+                newFile = file
+                val tone = withContext(Dispatchers.IO) { file?.let { c.images.thumbnail(it) }?.let { WallpaperAnalyzer.analyze(it) } }
+                val old = previousBubblePreset?.second?.look?.file
+                c.settings.update { before ->
+                    previousBubblePreset = id to BubblePreset.capture(before, id, "切换前", full = true)
+                    val base = if (paper == null) before else paper.preset().apply(before,id)
+                    base.copy(wallpaper = file, wallpaperSound = false, wallpaperDark = tone?.dark,
+                        glassMode = if (paper == null) before.glassMode else GlassMode.Auto,
+                        wallpaperHue = tone?.hue, wallpaperChroma = tone?.chroma,
+                        wallpaperTrough = tone?.trough, wallpaperPeak = tone?.peak)
+                }
+                releasePaper(old)
+            } catch (e: Exception) {
+                wallpaperError = "更换失败，${e.message ?: "请换一个文件"}"
+                releasePaper(newFile)
+            } finally { wallpaperBusy = false }
         }
     }
+
+    fun resetWallpaper() = changePaper { null }
 
     fun setGlassMode(mode: GlassMode) {
         viewModelScope.launch { c.settings.update { it.copy(glassMode = mode) } }
@@ -823,33 +888,51 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         private set
     var bubblePresetMessage by mutableStateOf<String?>(null)
         private set
+    var canUndoLook by mutableStateOf(false)
+        private set
     private var previousBubblePreset: Pair<Long, com.cleo.cleos.data.BubblePreset>? = null
+        set(value) {
+            field = value
+            canUndoLook = value != null
+        }
 
-    fun saveBubblePreset(name: String) {
+    fun saveBubblePreset(name: String, full: Boolean = false) {
         val id = companionId
         viewModelScope.launch {
             c.settings.update {
                 if (it.bubblePresets.size >= 50) { bubblePresetMessage = "最多保存 50 套方案，请先删除不用的方案。"; it }
-                else { bubblePresetMessage = "已保存方案。"; it.copy(bubblePresets = it.bubblePresets + com.cleo.cleos.data.BubblePreset.capture(it, id, name)) }
+                else { bubblePresetMessage = "已保存方案。"; it.copy(bubblePresets = it.bubblePresets + com.cleo.cleos.data.BubblePreset.capture(it, id, name, full)) }
             }
         }
     }
     fun applyBubblePreset(preset: com.cleo.cleos.data.BubblePreset) {
         val id = companionId
-        viewModelScope.launch { c.settings.update {
-            previousBubblePreset = id to com.cleo.cleos.data.BubblePreset.capture(it, id, "切换前")
-            bubblePresetMessage = "已使用「${preset.name}」，可撤回这次切换。"
-            preset.apply(it, id)
-        } }
+        viewModelScope.launch {
+            val old = previousBubblePreset?.second?.look?.file
+            c.settings.update {
+                previousBubblePreset = id to BubblePreset.capture(it, id, "切换前", full = preset.look != null)
+                bubblePresetMessage = "已使用「${preset.name}」，可撤回这次切换。"
+                preset.apply(it, id)
+            }
+            releasePaper(old)
+        }
     }
     fun undoBubblePreset() {
         val previous = previousBubblePreset ?: return
-        viewModelScope.launch { c.settings.update { previous.second.apply(it, previous.first) } }
+        viewModelScope.launch {
+            val old = c.settings.current().wallpaper
+            c.settings.update { previous.second.apply(it, previous.first) }
+            releasePaper(old)
+        }
         previousBubblePreset = null
-        bubblePresetMessage = "已恢复切换前的气泡。"
+        bubblePresetMessage = "已恢复切换前的外观。"
     }
     fun deleteBubblePreset(id: String) {
-        viewModelScope.launch { c.settings.update { it.copy(bubblePresets = it.bubblePresets.filter { preset -> preset.id != id }) } }
+        viewModelScope.launch {
+            val old = c.settings.current().bubblePresets.find { it.id == id }?.look?.file
+            c.settings.update { it.copy(bubblePresets = it.bubblePresets.filter { preset -> preset.id != id }) }
+            releasePaper(old)
+        }
     }
     fun exportBubblePreset(id: String, open: () -> java.io.OutputStream?) {
         if (bubblePresetBusy) return
@@ -859,19 +942,19 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
                 val preset = settings.value.bubblePresets.find { it.id == id } ?: error("方案已删除。")
                 withContext(Dispatchers.IO) { val stream = open() ?: error("无法创建文件。")
                     stream.use { com.cleo.cleos.data.BubblePackage(c.images).export(preset, it) } }
-                bubblePresetMessage = "气泡包已导出。"
+                bubblePresetMessage = "方案已导出。"
             } catch (e: Exception) { bubblePresetMessage = "导出失败：${e.message ?: "请重试"}" }
             finally { bubblePresetBusy = false }
         }
     }
-    fun importBubblePreset(open: () -> java.io.InputStream?) {
+    fun importBubblePreset(full: Boolean = false, open: () -> java.io.InputStream?) {
         if (bubblePresetBusy) return
         if (settings.value.bubblePresets.size >= 50) { bubblePresetMessage = "最多保存 50 套方案，请先删除不用的方案。"; return }
         bubblePresetBusy = true; bubblePresetMessage = null
         viewModelScope.launch {
             try {
                 val preset = withContext(Dispatchers.IO) { val stream = open() ?: error("无法打开文件。")
-                    stream.use { com.cleo.cleos.data.BubblePackage(c.images).import(it) } }
+                    stream.use { com.cleo.cleos.data.BubblePackage(c.images).import(it, full) } }
                 c.settings.update { it.copy(bubblePresets = it.bubblePresets + preset) }
                 bubblePresetMessage = "已导入「${preset.name}」，点使用即可切换。"
             } catch (e: Exception) { bubblePresetMessage = "导入失败：${e.message ?: "文件无法读取"}" }
@@ -890,6 +973,18 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
 
     fun setBubblePadding(horizontal: Int, vertical: Int) {
         viewModelScope.launch { c.settings.update { it.copy(bubblePaddingX = horizontal.coerceIn(6, 24), bubblePaddingY = vertical.coerceIn(4, 16)) } }
+    }
+
+    fun setToolLimitEnabled(enabled: Boolean) {
+        viewModelScope.launch { c.settings.update { it.copy(toolLimitEnabled = enabled) } }
+    }
+
+    fun setToolRounds(value: Int) {
+        viewModelScope.launch { c.settings.update { it.copy(toolRounds = value.coerceIn(1, 50)) } }
+    }
+
+    fun setPlainReplies(enabled: Boolean) {
+        viewModelScope.launch { c.settings.update { it.copy(plainReplies = enabled) } }
     }
 
     fun setMessageSpacing(value: Int) {
@@ -915,6 +1010,10 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     /** Whether the TA's thinking shows as a card in the chat. Only the drawing changes. */
+    fun setInspiration(on: Boolean) {
+        viewModelScope.launch { c.settings.update { it.copy(inspirationEnabled = on) } }
+    }
+
     fun setShowThought(on: Boolean) {
         viewModelScope.launch { c.settings.update { it.copy(showThought = on) } }
     }
@@ -922,11 +1021,60 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     fun setMessageRichText(on: Boolean) {
         viewModelScope.launch { c.settings.update { it.copy(messageRichText = on) } }
     }
+    internal val nativeMultimodalKey: String
+        get() = com.cleo.cleos.ai.NativeModel.key(companionId, companionCreatedAt)
+
+    internal fun changeVideoPlan(change: (com.cleo.cleos.ai.VideoPlan) -> com.cleo.cleos.ai.VideoPlan) {
+        if (companionId == 0L) return
+        val key = nativeMultimodalKey
+        viewModelScope.launch {
+            c.settings.update {
+                val plan = com.cleo.cleos.ai.VideoPlan.read(it.videoOptions, key)
+                it.copy(videoOptions = change(plan).save(it.videoOptions, key))
+            }
+        }
+    }
+
+    internal fun setNativeMultimodal(on: Boolean) {
+        val key = nativeMultimodalKey
+        if (companionId == 0L) return
+        viewModelScope.launch {
+            c.settings.update { it.copy(nativeMultimodal = if (on) it.nativeMultimodal + key else it.nativeMultimodal - key) }
+        }
+    }
+
+    internal fun setAnswerExplanation(key: String, on: Boolean) {
+        viewModelScope.launch {
+            c.settings.update {
+                val models = it.answerExplanationModels
+                it.copy(answerExplanationModels = if (on) models + key else models - key)
+            }
+        }
+    }
+
     fun setMessageColors(on: Boolean) {
         viewModelScope.launch { c.settings.update { it.copy(messageColors = on) } }
     }
     fun setShowTokenUsage(on: Boolean) {
         viewModelScope.launch { c.settings.update { it.copy(showTokenUsage = on) } }
+    }
+
+    fun setHideChatModelName(on: Boolean) {
+        viewModelScope.launch { c.settings.update { it.copy(hideChatModelName = on) } }
+    }
+
+    fun setEnterToSend(on: Boolean) {
+        viewModelScope.launch { c.settings.update { it.copy(enterToSend = on) } }
+    }
+
+    fun setAutoTranslateMessages(on: Boolean) {
+        viewModelScope.launch { c.settings.update { it.copy(autoTranslateMessages = on) } }
+    }
+
+    fun setMessageTranslationLanguage(language: String) {
+        viewModelScope.launch {
+            c.settings.update { it.copy(messageTranslationLanguage = MessageTranslationRules.language(language)) }
+        }
     }
 
     var backupBusy by mutableStateOf(false)
@@ -984,7 +1132,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
 
     internal fun closeDeepSeekPreview() { deepSeekPreview = null }
 
-    internal fun importDeepSeek(selected: Set<String>, includeImages: Boolean) {
+    internal fun importDeepSeek(selected: Set<String>, includeImages: Boolean, suggestMemories: Boolean) {
         val preview = deepSeekPreview ?: return
         if (memoryBusy || backupBusy || desktopTransfer.busy || selected.isEmpty()) return
         deepSeekPreview = null
@@ -995,7 +1143,19 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
                 val result = c.deepSeekImports.run(preview, selected, includeImages) { processed, total ->
                     withContext(Dispatchers.Main.immediate) { memoryMessage = "正在导入 DeepSeek · $processed / $total 段" }
                 }
-                memoryMessage = result.summary()
+                val sources = preview.sessions.filter { it.id in selected }.map { it.sourceKey }
+                val summary = if (result.sessions == 0 && result.skipped == selected.size) "选中的会话已导入。" else result.summary()
+                memoryMessage = if (!suggestMemories) summary else {
+                    memoryMessage = "$summary 正在提取记忆建议…"
+                    val outcome = try {
+                        val count = c.deepSeekMemory.suggest(preview.companionId, sources)
+                        if (count == 0) "没有可新添的记忆建议。" else "已生成 $count 条记忆建议，可到「记忆 → 整理与改动」查看。"
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: IllegalArgumentException) { "记忆提取未完成。 ${e.message.orEmpty()}" }
+                    catch (e: IllegalStateException) { "记忆提取未完成。 ${e.message.orEmpty()}" }
+                    catch (_: Exception) { "记忆提取未完成，可以重新选择这些会话再试。" }
+                    "$summary $outcome"
+                }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: ImportException) { memoryMessage = e.message }
             catch (_: Exception) { memoryMessage = "导入中断。已经导入的会话会保留，再选这份文件可以接着导入" }
@@ -1057,6 +1217,9 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     override fun onCleared() {
+        val old = previousBubblePreset?.second?.look?.file
+        previousBubblePreset = null
+        if (old != null) c.appScope.launch { releasePaper(old) }
         desktopTransfer.cancel()
         speechPlayer?.release()
         speechPlayer = null

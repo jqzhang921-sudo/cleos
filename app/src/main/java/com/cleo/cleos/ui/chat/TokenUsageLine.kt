@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,6 +33,8 @@ import androidx.compose.ui.unit.sp
 import com.cleo.cleos.data.MessageUsage
 import com.cleo.cleos.data.MessageUsages
 import com.cleo.cleos.data.BubbleDecoration
+import com.cleo.cleos.data.TokenCosts
+import com.cleo.cleos.data.TokenPrice
 import com.cleo.cleos.glass.LocalGlassPalette
 import kotlin.math.roundToInt
 
@@ -40,13 +43,16 @@ internal fun TokenUsageLine(
     usage: MessageUsage,
     messageId: Long,
     modifier: Modifier = Modifier,
+    price: TokenPrice? = null,
 ) {
     var expanded by rememberSaveable(messageId) { mutableStateOf(false) }
     val palette = LocalGlassPalette.current
 
     val cachePart = usage.cacheRate?.let { " · 缓存 ${(it * 100f).roundToInt()}%" }.orEmpty()
     val reasoningPart = usage.reasoning?.takeIf { it > 0 }?.let { " · 思考 ${MessageUsages.short(it)}" }.orEmpty()
-    val summaryText = "↑${MessageUsages.short(usage.prompt)}$cachePart · ↓${MessageUsages.short(usage.completion)} tokens$reasoningPart"
+    val charge = remember(usage, price) { TokenCosts.charge(usage, price) }
+    val costPart = charge?.let { " · ${if (it.reported) "" else "约 "}${it.display()}" }.orEmpty()
+    val summaryText = "↑${MessageUsages.short(usage.prompt)}$cachePart · ↓${MessageUsages.short(usage.completion)} tokens$reasoningPart$costPart"
 
     Column(
         modifier = modifier.padding(top = 2.dp, start = 4.dp),
@@ -108,6 +114,17 @@ internal fun TokenUsageLine(
                         UsageRow("其中思考", "%,d".format(usage.reasoning), ink)
                     }
                     UsageRow("合计", "%,d".format(usage.total), ink)
+                    if (charge != null) {
+                        UsageRow(if (charge.reported) "接口报告费用" else "估算费用", charge.display(), ink)
+                        if (!charge.reported) Text("按当前 Token 单价估算，账单以服务商为准。", color = secondaryInk, fontSize = 11.sp)
+                    } else {
+                        val note = when {
+                            usage.pricingEndpoint == null -> "这条回复没有记录可用于计费的接口信息。"
+                            price == null -> "在「设置 → 模型」填写此接口与模型的费用单价后可估算。"
+                            else -> "此条用量或缓存单价不完整，暂时无法估算。"
+                        }
+                        Text(note, color = secondaryInk, fontSize = 11.sp)
+                    }
 
                     if (usage.steps.size > 1) {
                         Spacer(Modifier.height(4.dp))

@@ -1,6 +1,6 @@
-"""After assembleRelease, verify the published v25 schema can upgrade to v31.
+"""After assembleRelease, verify the published v25 schema can upgrade to the current schema.
 
-Uses Room-generated SQL and synthetic records in memory, never a user's database.
+Uses generated and explicit migration SQL and synthetic records in memory, never a user's database.
 """
 import json
 from pathlib import Path
@@ -43,14 +43,25 @@ snapshots = {
     for entity in old["entities"]
 }
 
-for version in range(25, 31):
+main = root / "app/src/main/java/com/cleo/cleos"
+target = int(re.search(r"version\s*=\s*(\d+)", (main / "data/db/AppDatabase.kt").read_text(encoding="utf-8"))[1])
+for version in range(25, target):
+    if version == 71:
+        assert ".addMigrations(com.cleo.cleos.data.db.ConversationImportMigration)" in (main / "CleosApp.kt").read_text(encoding="utf-8")
+        source = (main / "data/db/ConversationImportMigration.kt").read_text(encoding="utf-8")
+        statements = re.findall(r'db\.execSQL\("([^"\n]+)"\)', source)
+        assert len(statements) == 2
+        for sql in statements:
+            db.execute(sql)
+        assert db.execute("SELECT content FROM messages WHERE id=11").fetchone() == ("keep this message",)
+        continue
     source = (generated / f"AppDatabase_AutoMigration_{version}_{version + 1}_Impl.kt").read_text(encoding="utf-8")
     statements = re.findall(r'connection\.execSQL\("([^"\n]+)"\)', source)
     assert statements, f"No generated SQL for {version}->{version + 1}"
     for sql in statements:
         db.execute(sql)
 
-fresh, new = create(31)
+fresh, new = create(target)
 tables = lambda connection: {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
 assert tables(db) == tables(fresh)
 for entity in new["entities"]:
@@ -70,4 +81,4 @@ for entity in old["entities"]:
 assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 assert db.execute("SELECT feedVisitEnabled,feedVisitPosts,feedVisitNews FROM companions WHERE id=7").fetchone() == (0, 0, 0)
 assert db.execute("SELECT feedShare FROM messages WHERE id=11").fetchone() == (None,)
-print("PASS: v25->v31 generated migration chain; old chat, TA and private diary preserved; schema/indices/foreign keys match; automatic feed defaults off")
+print(f"PASS: v25->v{target} migration chain; old chat, TA and private diary preserved; schema/indices/foreign keys match; automatic feed defaults off")

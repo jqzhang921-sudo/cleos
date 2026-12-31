@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -72,13 +73,13 @@ internal fun WorldPictureConsent(ta: CompanionEntity?, articles: List<WorldArtic
                 modifier = Modifier.semantics { contentDescription = "公开配图探索" },
                 onCheckedChange = { if (it) confirm = true else change(false) })
         }
-        Text("开启后约 15 分钟给第一次机会，之后约每 4 小时一次。TA 从自己窗外的百科条目中挑一份，最多获取一张配图再决定是否看；与阅读共用每天 ${WorldReading.DAILY} 次机会，失败或停止退回。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
-        Text("候选标题和摘要发送到当前模型；对应条目与图片请求发送至维基百科 / Wikimedia，再将这一张图片及署名说明发送给看图模型。只保存公开图文见闻，不自动发消息或动态，不读取私人相册。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+        ExpandableHint("开启后约 15 分钟给第一次机会，之后约每 4 小时一次。TA 从自己窗外的百科条目中挑一份，最多获取一张配图再决定是否看；与阅读共用每天 ${WorldReading.DAILY} 次机会，失败或停止退回。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+        ExpandableHint("候选标题和摘要发送到当前模型；对应条目与图片请求发送至维基百科 / Wikimedia，再将这一张图片及署名说明发送给看图模型。只保存公开图文见闻，不自动发消息或动态，不读取私人相册。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
         schedule?.let { t ->
             val due = Instant.ofEpochMilli(t.nextAt).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("M月d日 HH:mm"))
             Text("下次机会：$due 起，由系统安排，省电或网络可能让它晚一些。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
         }
-        Text("关闭会停止本次并取消后续机会；已取得的公开配图保留。角色、模型或密钥变化、恢复备份后，需要重新开启。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+        ExpandableHint("关闭会停止本次并取消后续机会；已取得的公开配图保留。角色、模型或密钥变化、恢复备份后，需要重新开启。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
         if (ta.id in busy && c.world.browsingPictures(ta.id)) TextButton(onClick = { c.appScope.launch { c.world.stopPictureBackground(ta.id) } }) { Text("停止这次配图探索") }
         if (state?.space == "picture") state.status.takeIf(String::isNotBlank)?.let { Text(it, color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp) }
         if (error.isNotBlank()) Text(error, color = p.error, fontSize = 13.sp, lineHeight = 21.sp)

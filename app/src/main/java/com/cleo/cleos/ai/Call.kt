@@ -28,6 +28,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -79,7 +80,7 @@ data class CallState(
     val endedAt: Long? = null,
     val muted: Boolean = false,
     /** Another app has the sound (a phone call coming in, a video): the call waits until it is given back. */
-    val held: Boolean = false,
+    val held: Boolean = false, val needsResume: Boolean = false,
     val captions: List<CallCaption> = emptyList(),
     /** Something that went wrong, in a line, for a few seconds. */
     val problem: String? = null,
@@ -87,6 +88,9 @@ data class CallState(
     val incoming: Boolean = false,
     val typing: Boolean = false,
     val canInterrupt: Boolean = false,
+    val allowsTyping: Boolean = true,
+    val endedByTa: Boolean = false,
+    val minimized: Boolean = false,
 )
 
 /**
@@ -113,6 +117,7 @@ class Calls(
     private val speaker: Speaker,
     private val scope: CoroutineScope,
     private val diagnostic: (String) -> Unit = {},
+    private val nativeHttp: okhttp3.OkHttpClient = okhttp3.OkHttpClient(),
 ) {
     private val appContext = context.applicationContext
     private val dir = File(context.cacheDir, "call")
@@ -129,6 +134,7 @@ class Calls(
     /** The TA's turn under way, which the interrupt button cuts off. */
     @Volatile
     private var turn: Job? = null
+    @Volatile private var nativePlayback: Job? = null
 
     @Volatile
     private var mic: CallMic? = null
@@ -138,6 +144,14 @@ class Calls(
     @Volatile
     private var player: CallPlayer? = null
     private var clearing: Job? = null
+
+    internal suspend fun testNativeConnection(ta: com.cleo.cleos.data.db.CompanionEntity) {
+        val provider = NativeModel.forChat(ta.apiBaseUrl, ta.apiModel)
+            ?: throw ChatException("这个模型没有原生实时接口配置。")
+        val endpoint = chat.nativeCallEndpoint(ta)
+        val token = issueRealtimeToken(nativeHttp, provider, endpoint)
+        NativeRealtime.open(nativeHttp, provider, endpoint.baseUrl, token, "这是连接测试。").close()
+    }
 
     /** Rings the TA of [conversationId]; false while a call is on already. */
     fun start(conversationId: Long): Boolean = start(conversationId, null)
@@ -195,8 +209,11 @@ class Calls(
     }
 
     /** Cuts the TA off, or stops it before it begins: what it was saying stops, and it is the person's turn. */
+    @Volatile private var currentFocus: Focus? = null
+    fun resumeAudio() = currentFocus?.resume() == true
+
     fun interrupt() {
-        val t = turn ?: return
+        val t = nativePlayback ?: turn ?: return
         t.cancel()
         player?.stop()
     }
@@ -210,24 +227,45 @@ class Calls(
     fun setTyping(session: Long, typing: Boolean) {
         val st = _state.value ?: return
         val input = callInput ?: return
-        if (st.session != session || st.answeredAt == null || st.phase == CallPhase.Ended) return
+        if (st.session != session || st.answeredAt == null || !st.allowsTyping || st.phase == CallPhase.Ended) return
         input.mic.typing = typing
         _state.update { if (it?.session == session) it.copy(typing = typing) else it }
     }
 
     @Synchronized
-    fun sendText(session: Long, text: String): Boolean {
+    fun setMinimized(session: Long, minimized: Boolean): Boolean {
+        val st = _state.value ?: return false
+        if (st.session != session || st.phase == CallPhase.Ended) return false
+        callInput?.mic?.typing = false
+        _state.update { if (it?.session == session && it.phase != CallPhase.Ended) it.copy(minimized = minimized, typing = false) else it }
+        return _state.value?.let { it.session == session && it.phase != CallPhase.Ended && it.minimized == minimized } == true
+    }
+
+    fun sendText(session: Long, text: String): Boolean = enqueueText(session, text, null) != null
+
+    suspend fun sendFromChat(session: Long, text: String): Boolean {
+        val saved = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val active = enqueueText(session, text, saved) ?: return false
+        val completion = active.invokeOnCompletion { saved.complete(false) }
+        return try { saved.await() } finally { completion.dispose() }
+    }
+
+    @Synchronized
+    private fun enqueueText(session: Long, text: String, saved: kotlinx.coroutines.CompletableDeferred<Boolean>?): Job? {
         val words = text.trim()
-        val input = callInput ?: return false
-        if (words.isEmpty() || words.length > CallInput.MAX_TEXT) return false
+        val input = callInput ?: return null
+        val active = job?.takeIf { it.isActive } ?: return null
+        if (words.isEmpty() || words.length > CallInput.MAX_TEXT) return null
         while (true) {
-            val st = _state.value ?: return false
-            if (st.session != session || !st.typing || st.held || st.phase != CallPhase.Listening) return false
+            val st = _state.value ?: return null
+            if (st.session != session || !st.allowsTyping || st.answeredAt == null || st.held ||
+                st.phase != CallPhase.Listening || (if (saved == null) !st.typing else !st.minimized)
+            ) return null
             val thinking = st.copy(phase = CallPhase.Thinking, problem = null)
             if (!_state.compareAndSet(st, thinking)) continue
-            if (input.send(words)) return true
+            if (input.send(words, saved)) return active
             _state.compareAndSet(thinking, st)
-            return false
+            return null
         }
     }
 
@@ -246,11 +284,13 @@ class Calls(
         }
         val s = TaVoices.effective(settings.current(), ta)
         val name = ta.name.trim().ifEmpty { "TA" }
-        _state.update { it?.copy(name = name, avatar = ta.avatar, avatarEmoji = ta.avatarEmoji) }
+        val native = NativeModel.forTa(s, ta)?.takeIf { it.realtimeUrl(ta.apiBaseUrl) != null }
+        _state.update { it?.copy(name = name, avatar = ta.avatar, avatarEmoji = ta.avatarEmoji,
+            allowsTyping = native != NativeModel.Qwen) }
         // Whole or not at all: a call row left half made would keep the conversation busy.
         val callId = withContext(NonCancellable) { chat.beginCall(conversationId,invitation?.recordId) }
         CallService.start(appContext)
-        val input = CallInput(micSource(), keepPauses = true)
+        val input = CallInput(micSource(), keepPauses = native == null)
         val mic = input.mic.also { it.muted = _state.value?.muted == true }
         callInput = input
         val player = CallPlayer()
@@ -260,17 +300,16 @@ class Calls(
             val held = focus != CallFocusState.Ready
             mic.held = held
             player.held = held
-            _state.update { it?.copy(held = held) }
+            _state.update { it?.copy(held = held, needsResume = focus == CallFocusState.Lost) }
+            CallService.refresh(appContext)
             if (held) player.stop()
-            if (focus == CallFocusState.Lost) {
-                problem("声音已被其他应用接管，通话结束了")
-                hangUp()
-            } else if (held) interrupt()
+            if (held) interrupt()
         }
         val startedAt = SystemClock.elapsedRealtime()
         try {
             coroutineScope {
                 val watching = launch { watch(mic, player) }
+                currentFocus = focus
                 if (!focus.take()) {
                     problem("暂时拿不到声音，请结束其他通话后再试")
                     delay(PROBLEM_SHOWN_MS)
@@ -282,6 +321,19 @@ class Calls(
                     problem("话筒打不开，可能正被别的应用用着")
                     delay(PROBLEM_SHOWN_MS)
                     watching.cancel()
+                    return@coroutineScope
+                }
+                if (native != null) {
+                    try {
+                        if (runNativeCall(native, ta, conversationId, callId, input, player, invitation != null)) {
+                            _state.update { it?.copy(endedByTa = true) }
+                        }
+                    } catch (e: ChatException) {
+                        problem(e.message ?: "实时接口暂时无法连接。")
+                        delay(PROBLEM_SHOWN_MS)
+                    } finally {
+                        watching.cancel()
+                    }
                     return@coroutineScope
                 }
                 if (invitation == null) {
@@ -300,6 +352,7 @@ class Calls(
                     // What a pause was made out as, while it may still turn out to be the end.
                     var early: Deferred<Words>? = null
                     var words: Words? = null
+                    var typed: CallUtterance.Text? = null
                     var turnEnded = 0L
                     while (words == null) {
                         val utterance = input.receive(QUIET_CHECK_MS)
@@ -308,6 +361,7 @@ class Calls(
                             mic.pause()
                             turnEnded = SystemClock.elapsedRealtime()
                             words = Words(utterance.words)
+                            typed = utterance
                             continue
                         }
                         val event = (utterance as? CallUtterance.Audio)?.event
@@ -356,12 +410,19 @@ class Calls(
                         if (state == null || state.phase == CallPhase.Ended) state
                         else state.copy(captions = state.captions.withCaption(text, fromUser = true))
                     }
-                    chat.callLine(conversationId, callId, "user", text)
-                    talk(conversationId, callId, s, name, player, null, turnEnded)
+                    val typedMessage = typed
+                    if (typedMessage == null) chat.callLine(conversationId, callId, "user", text)
+                    else saveTypedMessage(conversationId, callId, typedMessage)
+                    if (talk(conversationId, callId, s, name, player, null, turnEnded)) {
+                        _state.update { it?.copy(endedByTa = true) }
+                        watching.cancel()
+                        return@coroutineScope
+                    }
                 }
             }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
+                currentFocus = null
                 this@Calls.mic = null
                 callInput = null
                 this@Calls.player = null
@@ -369,7 +430,7 @@ class Calls(
                 runCatching { player.release() }
                 focus.give()
                 input.close()
-                try { chat.endCall(conversationId, callId) }
+                try { chat.endCall(conversationId, callId, endedByTa = _state.value?.endedByTa == true) }
                 finally {
                     CallService.stop(appContext)
                     _level.value = 0f
@@ -378,6 +439,155 @@ class Calls(
                 }
             }
         }
+    }
+
+    private suspend fun runNativeCall(
+        provider: NativeModel,
+        ta: com.cleo.cleos.data.db.CompanionEntity,
+        conversationId: Long,
+        callId: Long,
+        input: CallInput,
+        player: CallPlayer,
+        incoming: Boolean,
+    ): Boolean {
+        val endpoint = chat.nativeCallEndpoint(ta)
+        val instructions = chat.nativeCallInstructions(conversationId, ta)
+        val token = issueRealtimeToken(nativeHttp, provider, endpoint)
+        NativeRealtime.open(nativeHttp, provider, endpoint.baseUrl, token, instructions).use { live ->
+            answered(callId)
+            if (live.supportsText) {
+                live.sendText(if (incoming) "（对方接起了电话。自然地打个招呼。）" else "（你刚接起电话。自然地打个招呼。）")
+                playNativeTurn(live, provider, conversationId, callId, player, allowHangUp = false)
+            }
+            while (true) {
+                phase(CallPhase.Listening)
+                input.mic.listen()
+                var quietSince = SystemClock.elapsedRealtime()
+                while (true) {
+                    when (val utterance = input.receive(QUIET_CHECK_MS)) {
+                        is CallUtterance.Text -> {
+                            if (!live.supportsText) continue
+                            input.mic.pause()
+                            showCallCaption(utterance.words, fromUser = true)
+                            saveTypedMessage(conversationId, callId, utterance)
+                            live.sendText(utterance.words)
+                            break
+                        }
+                        is CallUtterance.Audio -> {
+                            if (!input.mic.accepts(utterance.event)) continue
+                            val heard = utterance.event.heard as? TurnDetector.Ended ?: continue
+                            phase(CallPhase.Thinking)
+                            live.sendAudio(heard.pcm)
+                            break
+                        }
+                        null -> {
+                            val mic = input.mic
+                            if (mic.muted || mic.held || mic.hearing || mic.typing) quietSince = SystemClock.elapsedRealtime()
+                            if (SystemClock.elapsedRealtime() - quietSince >= QUIET_HANG_UP_MS) {
+                                problem("好一会儿没声音，电话先挂了")
+                                delay(PROBLEM_SHOWN_MS)
+                                return false
+                            }
+                        }
+                    }
+                }
+                if (playNativeTurn(live, provider, conversationId, callId, player)) return true
+            }
+        }
+    }
+
+    private suspend fun playNativeTurn(
+        live: NativeRealtime,
+        provider: NativeModel,
+        conversationId: Long,
+        callId: Long,
+        player: CallPlayer,
+        allowHangUp: Boolean = true,
+    ): Boolean = coroutineScope {
+        val pcm = Channel<ShortArray>(Channel.UNLIMITED)
+        var pcmSamples = 0L
+        val heard = StringBuilder()
+        val said = StringBuilder()
+        var playing = false
+        var sentTextReply = false
+        val baseId = _state.value?.captions?.lastOrNull()?.id ?: 0
+        fun showCaption(id: Long, fromUser: Boolean, text: String) {
+            val words = text.trim()
+            if (words.isEmpty()) return
+            _state.update { state ->
+                if (state == null || state.phase == CallPhase.Ended) state
+                else state.copy(captions = (state.captions.filterNot { it.id == id } +
+                    CallCaption(id, fromUser, words)).sortedBy { it.id }.takeLast(CALL_CAPTION_LIMIT))
+            }
+        }
+        val playback = async { player.playNative(pcm) }
+        playback.invokeOnCompletion { pcm.cancel() }
+        nativePlayback = playback
+        phase(CallPhase.Thinking)
+        _state.update { it?.copy(canInterrupt = true) }
+        try {
+            val hangUp = live.receiveTurn(
+                canHangUp = { allowHangUp && playback.isActive && !player.held && !sentTextReply },
+                onTextReply = { text ->
+                    if (!allowHangUp || !playback.isActive || player.held || _state.value?.minimized != true || sentTextReply) {
+                        false
+                    } else {
+                        saveTextReply(conversationId, callId, text)
+                        sentTextReply = true
+                        true
+                    }
+                },
+            ) { event ->
+                when (event) {
+                    is NativeCallEvent.Sound -> if (playback.isActive && !player.held && !sentTextReply) {
+                        if (!playing) { playing = true; phase(CallPhase.Speaking) }
+                        pcmSamples += event.data.size
+                        if (pcmSamples > 24_000L * 120) throw ChatException("实时模型的单次回复太长了。")
+                        pcm.trySend(event.data)
+                    }
+                    is NativeCallEvent.Heard -> {
+                        heard.append(event.text)
+                        showCaption(baseId + 1, fromUser = true, heard.toString())
+                    }
+                    is NativeCallEvent.Said -> if (playback.isActive && !sentTextReply) {
+                        if (provider == NativeModel.Qwen && event.final) said.setLength(0)
+                        said.append(event.text)
+                        showCaption(baseId + 2, fromUser = false, said.toString())
+                    }
+                    NativeCallEvent.Interrupted -> { playback.cancel(); player.stop() }
+                    NativeCallEvent.Done, is NativeCallEvent.Tools -> Unit
+                }
+            }
+            if (heard.isNotBlank()) chat.callLine(conversationId, callId, "user", heard.toString().trim())
+            pcm.close()
+            playback.join()
+            val playedThrough = !playback.isCancelled && playback.await()
+            if (playing && !playback.isCancelled && said.isNotBlank()) {
+                chat.callLine(conversationId, callId, "assistant", said.toString().trim())
+            }
+            hangUp && playedThrough && !player.held
+        } finally {
+            pcm.close()
+            playback.cancel()
+            nativePlayback = null
+            _state.update { it?.copy(canInterrupt = false) }
+        }
+    }
+
+    private fun showCallCaption(text: String, fromUser: Boolean) {
+        _state.update { state -> state?.copy(captions = state.captions.withCaption(text, fromUser = fromUser)) }
+    }
+
+    private suspend fun saveTypedMessage(conversationId: Long, callId: Long, input: CallUtterance.Text) {
+        withContext(NonCancellable) {
+            chat.callLine(conversationId, callId, "user", input.words, inChat = input.saved != null)
+            input.saved?.complete(true)
+        }
+    }
+
+    private suspend fun saveTextReply(conversationId: Long, callId: Long, text: String) {
+        chat.callLine(conversationId, callId, "assistant", text, inChat = true)
+        showCallCaption(text, fromUser = false)
     }
 
     /**
@@ -397,15 +607,18 @@ class Calls(
         since: Long,
         instruction: String? = null,
         greeting: Boolean = false,
-    ) {
+    ): Boolean {
         if (ringing == null) phase(CallPhase.Thinking)
         while (mic?.held == true) delay(50)
-        coroutineScope {
-            val t = launch { speak(conversationId, callId, s, name, player, ringing, since, instruction, greeting) }
+        val hangUp = coroutineScope {
+            val t = async { speak(conversationId, callId, s, name, player, ringing, since, instruction, greeting) }
             turn = t
             _state.update { it?.copy(canInterrupt = true) }
             if (mic?.held == true) t.cancel()
-            try { t.join() } finally {
+            try {
+                t.join()
+                !t.isCancelled && t.await()
+            } finally {
                 turn = null
                 _state.update { it?.copy(canInterrupt = false) }
             }
@@ -415,6 +628,7 @@ class Calls(
             player.stop()
             answered(callId)
         }
+        return hangUp
     }
 
     /**
@@ -432,10 +646,12 @@ class Calls(
         since: Long,
         instruction: String?,
         greeting: Boolean,
-    ) {
+    ): Boolean {
         val said = StringBuilder()
         val timing=CallTiming(diagnostic,_state.value?.incoming==true,since)
         var whole = false
+        var hangUp = false
+        var playedThrough = true
         fun mark(what: String) = Log.i(TAG, "timing: $what at +${SystemClock.elapsedRealtime() - since} ms")
         try {
             coroutineScope {
@@ -445,8 +661,11 @@ class Calls(
                     val cut = Sentences()
                     var first = true
                     try {
-                        timing.measure(CallTimingStage.MODEL) {
+                        hangUp = timing.measure(CallTimingStage.MODEL) {
                             chat.callReply(conversationId, callId, instruction, greeting,
+                                allowHangUp = ringing == null && !greeting && instruction == null,
+                                allowTextReply = ringing == null && !greeting && instruction == null && _state.value?.minimized == true,
+                                onTextReply = { saveTextReply(conversationId, callId, it) },
                                 onFirstText={timing.first(CallTimingStage.FIRST_TEXT)}) { delta ->
                                 if (first) {
                                     first = false
@@ -496,7 +715,7 @@ class Calls(
                     if (pcm != null) {
                         timing.first(CallTimingStage.AUDIO_READY)
                         timing.first(CallTimingStage.PLAYBACK_START)
-                        player.play(pcm, piece.rate)
+                        if (!player.play(pcm, piece.rate)) playedThrough = false
                     } else {
                         // Its words on the screen instead, long enough to read.
                         problem("这句没合成出声音：${piece.why}")
@@ -513,6 +732,7 @@ class Calls(
                 if (line.isNotEmpty()) chat.callLine(conversationId, callId, "assistant", if (whole) line else "$line……")
             }
         }
+        return hangUp && playedThrough
     }
 
     private class Piece(val words: String, val pcm: FloatArray?, val rate: Int, val why: String? = null)
@@ -1024,6 +1244,42 @@ internal class CallPlayer {
         }
     }
 
+    /** Provider PCM is already a continuous stream, so the chunks share one track and no padding. */
+    suspend fun playNative(chunks: ReceiveChannel<ShortArray>): Boolean = withContext(Dispatchers.IO) {
+        var output: AudioTrack? = null
+        var head = 0L
+        var written = 0L
+        try {
+            for (chunk in chunks) {
+                if (chunk.isEmpty()) continue
+                if (held) return@withContext false
+                val t = output ?: (open(24_000) ?: throw ChatException("实时通话的扬声器打不开。")).also {
+                    output = it
+                    head = it.playbackHeadPosition.toLong() and 0xffffffffL
+                }
+                var offset = 0
+                while (offset < chunk.size) {
+                    ensureActive()
+                    if (held) return@withContext false
+                    val size = min(chunk.size - offset, 1200)
+                    level = loudness(chunk, offset, size)
+                    val n = t.write(chunk, offset, size)
+                    if (n <= 0) throw ChatException("实时通话的音频无法播放。")
+                    offset += n
+                    written += n
+                }
+            }
+            val t = output ?: return@withContext false
+            val deadline = SystemClock.elapsedRealtime() + 2000
+            while ((t.playbackHeadPosition.toLong() - head and 0xffffffffL) < written &&
+                SystemClock.elapsedRealtime() < deadline && !held
+            ) delay(15)
+            (t.playbackHeadPosition.toLong() - head and 0xffffffffL) >= written
+        } finally {
+            level = 0f
+        }
+    }
+
     /** The ringing tone China's phones play: 450 Hz, a second on and four off, until cancelled. */
     suspend fun ring() = withContext(Dispatchers.IO) {
         val r = Voice.RATE
@@ -1142,7 +1398,15 @@ internal class Focus(context: Context, changed: (CallFocusState) -> Unit) {
 
     fun take(): Boolean = lease.take { audio?.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }
 
+    private val shared = AudioFocusRequest.Builder(request)
+        .setFocusGain(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        .build()
+
+    fun resume() = lease.resume {
+        audio?.requestAudioFocus(shared) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
     fun give() {
-        lease.give { audio?.abandonAudioFocusRequest(request) }
+        lease.give { audio?.abandonAudioFocusRequest(request); audio?.abandonAudioFocusRequest(shared) }
     }
 }

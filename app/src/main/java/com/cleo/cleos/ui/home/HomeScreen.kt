@@ -5,11 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,15 +18,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.Psychology
@@ -79,7 +72,6 @@ import com.cleo.cleos.ui.common.GlassTopBar
 import com.cleo.cleos.ui.common.TopBarHeight
 import com.cleo.cleos.ui.common.appContainer
 import com.cleo.cleos.ui.common.avatarLetter
-import com.cleo.cleos.ui.common.circularPressFeedback
 import com.cleo.cleos.ui.common.fadeUnderTopBar
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -100,12 +92,13 @@ private fun avatarRequest(who: Who,ta: CompanionEntity,default: String?) = Avata
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeTab(bottomInset: Dp, onOpenSettings: () -> Unit, onOpenLetters: () -> Unit, onOpenMemory: () -> Unit, onOpenFavorites: () -> Unit) {
+fun HomeTab(bottomInset: Dp, onOpenSettings: () -> Unit, onOpenLetters: () -> Unit, onOpenMemory: () -> Unit, onOpenFavorites: () -> Unit, onOpenSavings: (Long) -> Unit) {
     val c = appContainer()
     val palette = LocalGlassPalette.current
     val scope = rememberCoroutineScope()
     val settings by c.settings.settings.collectAsStateWithLifecycle(null)
     val companions by remember { c.companions.all }.collectAsStateWithLifecycle(emptyList())
+    val companionOrder by c.settings.homeCompanionOrder.collectAsStateWithLifecycle(emptyList())
     val current by remember { c.companions.current }.collectAsStateWithLifecycle(null)
     val taId = current?.id
     val firstSaid by remember(taId) { taId?.let { c.db.messages().observeFirstSaid(it) } ?: flowOf(null) }
@@ -156,7 +149,7 @@ fun HomeTab(bottomInset: Dp, onOpenSettings: () -> Unit, onOpenLetters: () -> Un
         val s = settings ?: return@GlassPage
         val ta = current ?: return@GlassPage
         val me = s.userName.trim().ifEmpty { "我" }
-        val ai = ta.name.trim().ifEmpty { "TA" }
+        val ai = com.cleo.cleos.data.ChatNames.display(s, ta).trim().ifEmpty { "TA" }
         val since = ta.knownSince?.let(LocalDate::ofEpochDay) ?: firstSaid?.let(Dates::dateOf)
         Column(
             Modifier
@@ -168,8 +161,12 @@ fun HomeTab(bottomInset: Dp, onOpenSettings: () -> Unit, onOpenLetters: () -> Un
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             TaRow(
-                tas = companions,
+                tas = remember(companions, s.chatRemarks) {
+                    companions.map { it.copy(name = com.cleo.cleos.data.ChatNames.display(s, it)) }
+                },
+                savedOrder = companionOrder,
                 currentId = ta.id,
+                onReorder = c.settings::setHomeCompanionOrder,
                 onSelect = { id -> scope.launch { c.companions.select(id) } },
                 // A new TA opens straight into their settings, to be named and given a model.
                 onAdd = {
@@ -202,7 +199,7 @@ fun HomeTab(bottomInset: Dp, onOpenSettings: () -> Unit, onOpenLetters: () -> Un
                             resetLabel = "使用默认头像",
                             resetEnabled = ta.userAvatar!=null,
                             extraMenu = {
-                                DropdownMenuItem(text={Text("更换默认头像")},onClick={menuFor=null;pick(Who.Me,ta,s.userAvatar)})
+                                DropdownMenuItem(text={Text("更换默认头像（含朋友圈）")},onClick={menuFor=null;pick(Who.Me,ta,s.userAvatar)})
                                 if(s.userAvatar!=null) DropdownMenuItem(text={Text("默认头像用回首字")},onClick={
                                     menuFor=null;saveAvatar(avatarRequest(Who.Me,ta,s.userAvatar),null)
                                 })
@@ -218,7 +215,7 @@ fun HomeTab(bottomInset: Dp, onOpenSettings: () -> Unit, onOpenLetters: () -> Un
                             file = ta.avatar,
                             name = ai,
                             letter = ta.avatarEmoji ?: avatarLetter(ta.name, "TA"),
-                            label = if (ta.name.isBlank()) null else "TA",
+                            label = if (ai != ta.name.trim() && ta.name.isNotBlank()) ta.name else if (ta.name.isBlank()) null else "TA",
                             menuOpen = menuFor == Who.Ai,
                             onAvatar = { if (ta.avatar == null && ta.avatarEmoji == null) pick(Who.Ai,ta,s.userAvatar) else menuFor = Who.Ai },
                             onName = { naming = Who.Ai },
@@ -254,6 +251,7 @@ fun HomeTab(bottomInset: Dp, onOpenSettings: () -> Unit, onOpenLetters: () -> Un
             }
 
             LetterCard(ai, letters, now, onOpenLetters)
+            com.cleo.cleos.ui.savings.SavingsHomeCard(ta.id) { onOpenSavings(ta.id) }
             MemoryCard(ai, remembered.size, onOpenMemory)
             com.cleo.cleos.ui.favorites.FavoritesHomeCard(ta.id, onOpenFavorites)
         }
@@ -363,7 +361,9 @@ private fun LetterCard(ai: String, letters: List<LetterEntity>, now: Long, onOpe
     val palette = LocalGlassPalette.current
     val unread = Mailbox.unread(letters, now)
     val shown = Mailbox.shown(letters, now)
+    val occasion = shown.firstOrNull { it.holidayDay != null && it.readAt == null && it.author == LetterEntity.AUTHOR_AI }
     val line = when {
+        occasion != null -> "${ai}的节日来信 · ${occasion.title}" + if (unread > 1) "（共 ${unread} 封未读）" else ""
         unread > 0 -> if (unread == 1) "${ai}给你写了一封信" else "${ai}给你写了 $unread 封信"
         Mailbox.replyOnTheWay(letters, now) -> "你的信寄出了，回信在路上"
         shown.isEmpty() -> "还没有信。写一封给$ai？"
@@ -388,75 +388,6 @@ private fun LetterCard(ai: String, letters: List<LetterEntity>, now: Long, onOpe
                 Text(line, color = if (unread > 0) palette.accentContent else palette.contentSecondary, fontSize = 12.sp)
             }
             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.contentSecondary)
-        }
-    }
-}
-
-/** Every TA, the current one ringed; the last circle adds one. */
-@Composable
-private fun TaRow(tas: List<CompanionEntity>, currentId: Long, onSelect: (Long) -> Unit, onAdd: () -> Unit) {
-    val palette = LocalGlassPalette.current
-    GlassSurface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = GlassShape.Rounded(24.dp),
-        contentPadding = PaddingValues(vertical = 12.dp),
-    ) {
-        Row(
-            Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            tas.forEach { t ->
-                val here = t.id == currentId
-                val interaction = remember(t.id) { MutableInteractionSource() }
-                Column(
-                    Modifier
-                        .width(58.dp)
-                        .clickable(interactionSource = interaction, indication = null,
-                            onClickLabel = "和${t.name.ifBlank { "TA" }}聊", onClick = { onSelect(t.id) }),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        Modifier
-                            .size(54.dp)
-                            .circularPressFeedback(interaction)
-                            .then(if (here) Modifier.border(2.dp, palette.accent, CircleShape) else Modifier)
-                            .padding(4.dp),
-                    ) {
-                        Avatar(t.avatar, t.avatarEmoji ?: avatarLetter(t.name, "TA"), 46.dp)
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        t.name.ifBlank { "TA" },
-                        color = if (here) palette.accentContent else palette.contentSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = if (here) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            val addInteraction = remember { MutableInteractionSource() }
-            Column(
-                Modifier
-                    .width(58.dp)
-                    .clickable(interactionSource = addInteraction, indication = null, onClick = onAdd),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(
-                    Modifier
-                        .size(54.dp)
-                        .circularPressFeedback(addInteraction)
-                        .padding(4.dp)
-                        .background(palette.content.copy(alpha = 0.08f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "添加一个 TA", tint = palette.contentSecondary)
-                }
-                Spacer(Modifier.height(4.dp))
-                Text("添加", color = palette.contentSecondary, fontSize = 12.sp)
-            }
         }
     }
 }

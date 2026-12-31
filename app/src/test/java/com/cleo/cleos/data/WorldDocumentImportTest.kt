@@ -9,6 +9,24 @@ import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CancellationException
 
 class WorldDocumentImportTest {
+    @Test fun docxReadsBodyInOrderWithoutContentsOfOtherZipEntries() {
+        val file = File.createTempFile("chat-docx-test", ".docx")
+        try {
+            ZipOutputStream(file.outputStream()).use { out ->
+                out.putNextEntry(ZipEntry("word/document.xml"))
+                out.write("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+                    <w:p><w:r><w:t>第一段</w:t><w:tab/><w:t>表头</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>第二段</w:t></w:r></w:p></w:body></w:document>""".toByteArray())
+                out.closeEntry()
+                out.putNextEntry(ZipEntry("word/hidden.txt"))
+                out.write("UNRELATED_ATTACHMENT".toByteArray())
+                out.closeEntry()
+            }
+            assertEquals("第一段\t表头\n第二段", WorldDocumentImport.docx(file, "示例.docx").content)
+        } finally {
+            file.delete()
+        }
+    }
     private fun epub(extra: Map<String, String> = emptyMap(), raw: Map<String, ByteArray> = emptyMap(), block: (File) -> Unit) {
         val entries = linkedMapOf(
             "mimetype" to "application/epub+zip",

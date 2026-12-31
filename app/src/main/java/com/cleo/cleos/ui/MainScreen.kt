@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.translate
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -41,7 +42,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cleo.cleos.Opening
 import com.cleo.cleos.glass.GlassTab
@@ -79,9 +79,6 @@ internal val MainTabs = listOf(
  */
 val LocalPageShown = compositionLocalOf { true }
 
-/** How long after the app comes up the pages not yet opened are built, one after another, off screen. */
-private const val WARM_UP_MS = 600L
-
 @Composable
 fun MainScreen(
     onOpenSettings: () -> Unit,
@@ -93,14 +90,18 @@ fun MainScreen(
     onOpenLetters: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenFavorites: () -> Unit,
+    onOpenCreations: () -> Unit,
+    onOpenSavings: (Long) -> Unit,
+    onOpenWalletReceipt: () -> Unit,
 ) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var requested by rememberSaveable { mutableIntStateOf(0) }
+    var tab by remember { mutableIntStateOf(requested) }
     // A notification about a conversation was tapped: the chat, which already shows it.
     val c = appContainer()
     val opening by c.opening.collectAsStateWithLifecycle()
     LaunchedEffect(opening) {
         if (opening is Opening.Chat) {
-            tab = 0
+            requested = 0
             c.opening.value = null
         }
     }
@@ -113,20 +114,13 @@ fun MainScreen(
     // ends up, over everything, and then went back to slide in. The flash, caught on the phone
     // in a screen recording slowed down ten times.
     val slide = remember(tab) { Animatable(0f) }
-    var pageWidth by remember { mutableIntStateOf(0) }
-    // Every page, once built, stays built, the way WeChat's and Telegram's tabs do: switching
-    // then only moves pages and never builds one. Built on the spot, a page slid in empty and
-    // filled in a few frames later, when its diary or todos came back from the database: the
-    // flash that was left after pages stopped being rebuilt mid-slide. The ones not opened yet
-    // are built a moment after the app comes up, so the first visit is as smooth as the next.
+    // Keep visited tabs, but don't compose unseen pages during the first chat scroll.
     var alive by remember { mutableStateOf(setOf(tab)) }
-    LaunchedEffect(Unit) {
-        for (index in 0..3) {
-            delay(WARM_UP_MS)
-            alive = alive + index
-        }
-    }
     val focus = LocalFocusManager.current
+    // Finish the visible slide, then take only the latest tap. Never reset a half-drawn slide.
+    LaunchedEffect(requested, from) {
+        if (from == tab) tab = requested
+    }
     LaunchedEffect(tab) {
         val target = tab
         alive = alive + target
@@ -139,9 +133,6 @@ fun MainScreen(
         withFrameNanos { }
         withFrameNanos { }
         slide.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
-        // Left until the end on purpose: it is what keeps the outgoing page alive, and
-        // if this coroutine is cancelled by another tap it stays put, so the next slide
-        // starts from the page actually on screen instead of jumping.
         from = target
     }
 
@@ -167,11 +158,10 @@ fun MainScreen(
         Box(
             Modifier
                 .fillMaxSize()
-                .onSizeChanged { pageWidth = it.width }
                 .backdropSource(page, behind = LocalWallpaperBackdrop.current, overscan = WallpaperOverscan),
         ) {
             @Composable
-            fun Page(index: Int, placed: Boolean, shift: () -> Float) {
+            fun Page(index: Int, placed: Boolean, shift: (Int) -> Int) {
                 Box(
                     // ⚠️ Slid as a picture: the page stays where it rests as far as layout
                     // knows, and only its drawing is shifted, from its own layer (the page
@@ -195,15 +185,15 @@ fun MainScreen(
                                 if (placed) p.place(0, 0)
                             }
                         }
-                        .drawWithContent { translate(left = shift() * pageWidth) { this@drawWithContent.drawContent() } }
-                        .graphicsLayer(),
+                        .drawWithContent { translate(left = shift(size.width.roundToInt()).toFloat()) { this@drawWithContent.drawContent() } }
+                        .graphicsLayer { clip = true },
                 ) {
                     holder.SaveableStateProvider(index) {
                         when (index) {
-                            0 -> ChatTab(bottomInset, onOpenSettings, onOpenSettingsPage, onOpenConversations, onOpenFeed, onOpenImage)
-                            1 -> RecordsTab(bottomInset, onOpenDiaryEntry)
+                            0 -> ChatTab(bottomInset, onOpenSettings, onOpenSettingsPage, onOpenConversations, onOpenFeed, onOpenImage, onOpenSavings, onOpenCreations)
+                            1 -> RecordsTab(bottomInset, onOpenDiaryEntry, onOpenWalletReceipt)
                             2 -> WorldTab(bottomInset)
-                            else -> HomeTab(bottomInset, onOpenSettings, onOpenLetters, onOpenMemory, onOpenFavorites)
+                            else -> HomeTab(bottomInset, onOpenSettings, onOpenLetters, onOpenMemory, onOpenFavorites, onOpenSavings)
                         }
                     }
                 }
@@ -218,18 +208,23 @@ fun MainScreen(
             // page after. Drawn from two places in the code instead (one for still, two for
             // sliding), every start and end of a slide threw the page on screen away and built
             // it again, and for a frame its glass had nothing under it: the black flash.
-            val dir = if (tab > from) 1f else -1f
+            val outgoing = from
+            val incoming = tab
+            val dir = if (incoming > outgoing) 1 else -1
             for (index in (alive + from + tab).sorted()) {
                 key(index) {
                     CompositionLocalProvider(
                         LocalPageShown provides (index == tab),
                         LocalTabBarScrollBehavior provides tabScroll.takeIf { index == tab && tab != 0 && !keyboardOpen },
                     ) {
-                        Page(index, placed = index == tab || index == from) {
+                        // Freeze both indices in the draw block. An old layer invalidated as
+                        // the transition ends must never jump back to the centre for one frame.
+                        Page(index, placed = index == incoming || index == outgoing) { width ->
+                            val offset = (slide.value * width).roundToInt()
                             when {
-                                from == tab -> 0f
-                                index == from -> -slide.value * dir
-                                else -> (1f - slide.value) * dir
+                                index == incoming && incoming == outgoing -> 0
+                                index == outgoing -> -offset * dir
+                                else -> (width - offset) * dir
                             }
                         }
                     }
@@ -251,8 +246,8 @@ fun MainScreen(
         ) {
             GlassTabBar(
                 tabs = MainTabs,
-                selectedIndex = tab,
-                onSelect = { tab = it },
+                selectedIndex = requested,
+                onSelect = { requested = it },
                 backdrop = page,
                 modifier = Modifier
                     .navigationBarsPadding()

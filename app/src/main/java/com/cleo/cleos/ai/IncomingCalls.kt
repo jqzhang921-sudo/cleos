@@ -79,7 +79,7 @@ class IncomingCalls(context: Context, private val db: AppDatabase, private val s
             check(visible() || notifier.incomingAllowed()) { "来电通知未开启，没有发起来电。" }
             val row = db.withTransaction {
                 val ta = db.companions().get(companionId) ?: error("TA 已不存在。")
-                val conversation = db.conversations().get(conversationId)?.takeIf { it.companionId == companionId }
+                val conversation = db.conversations().get(conversationId)?.takeIf { it.companionId == companionId && !it.roleplay }
                     ?: error("对话已变化，没有发起来电。")
                 val now = clock()
                 for (old in dao.open().filter { it.expiresAt <= now && it.status == "ringing" }) finish(old,"missed")
@@ -175,10 +175,12 @@ class IncomingCalls(context: Context, private val db: AppDatabase, private val s
     }
     private suspend fun configured(ta: CompanionEntity) {
         val s=settings.current(); val voice=TaVoices.effective(s,ta); val service=Speech.service(voice)
-        check(s.voiceBaseUrl.isNotBlank() && s.voiceModel.isNotBlank() && !secrets.key(s.voiceBaseUrl).isNullOrBlank()) { "请先在发语音里配置转写服务与 Key。" }
+        check(Voice.ready(s) && !secrets.key(s.voiceBaseUrl).isNullOrBlank()) { "请先在发语音里配置转写服务与 Key。" }
         check(Speech.ready(voice) && service != null && !secrets.key(Speech.keyAddress(voice,service)).isNullOrBlank()) { "请先为这位 TA 配置声音和平台 Key。" }
         val model=ta.modelFor(heard=true)
-        check(model.model.isNotBlank() && !secrets.key(model.baseUrl).isNullOrBlank()) { "请先配置这位 TA 的通话模型与 Key。" }
+        check(chat.isModelReady(model.baseUrl, model.model)) {
+            if (model.baseUrl == CHATGPT_ROUTE) "请先连接 ChatGPT 并授权使用套餐。" else "请先配置这位 TA 的通话模型与 Key。"
+        }
     }
     private suspend fun finish(row: IncomingCallEntity, status: String) = withContext(NonCancellable) {
         db.withTransaction {

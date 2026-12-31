@@ -9,6 +9,28 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class BubblePresetTest {
+    @Test fun fullThemeIncludesOnlyStillAndRestoresNegativeHue() {
+        val source = AppSettings(wallpaper = "motion-1234.jpg", wallpaperHue = -1.2f,
+            wallpaperSound = true, glassMode = GlassMode.Dark, userName = "private-name")
+        val p = BubblePreset.capture(source, 1L, "海", full = true)
+        val metadata = Json.encodeToString(BubblePackageManifest("cleos-bubble", 2, p))
+        assertFalse(metadata.contains("private-name"))
+        assertFalse(metadata.contains("wallpaperSound"))
+        val entries = listOf("theme.json" to metadata.toByteArray(), "images/motion-1234.jpg" to byteArrayOf(1))
+        val result = BubblePackageReader.read(ByteArrayInputStream(pack(entries))).first.apply(AppSettings(), 2L)
+        assertEquals(-1.2f, result.wallpaperHue)
+        assertEquals(GlassMode.Dark, result.glassMode)
+        assertFalse(result.wallpaperSound)
+        assertEquals("motion-1234.jpg", result.wallpaper)
+        assertNull(BubblePreset.capture(source, 1L, "bubble").look)
+    }
+    @Test fun wallpaperCannotEscapeOrBeSilentlyImportedAsAnOldPack() {
+        val p = BubblePreset(look = WallpaperLook("wallpaper.jpg"))
+        assertTrue(runCatching { WallpaperLook("../x.png").safe() }.isFailure)
+        assertTrue(runCatching { BubblePackageReader.read(ByteArrayInputStream(pack(
+            listOf("theme.json" to manifest(p), "images/wallpaper.jpg" to byteArrayOf(1))))) }.isFailure)
+    }
+
     private fun pack(entries: List<Pair<String, ByteArray>>): ByteArray = ByteArrayOutputStream().also { out ->
         ZipOutputStream(out).use { zip -> entries.forEach { (name, bytes) -> zip.putNextEntry(ZipEntry(name)); zip.write(bytes); zip.closeEntry() } }
     }.toByteArray()

@@ -10,25 +10,20 @@ import kotlin.coroutines.resumeWithException
 internal fun readingMark(messageId: Long) = "read:$messageId"
 
 /**
- * Plays [file] to its end. The player is handed to [hold] while it plays (and null after), so the
- * screen can stop it; cancelling lets it go. Throws when the file can't be played.
+ * Plays [file] to its end. Cancelling releases the player. Throws when the file can't be played.
  */
-internal suspend fun playToEnd(file: File, hold: (MediaPlayer?) -> Unit) = suspendCancellableCoroutine<Unit> { cont ->
+internal suspend fun playToEnd(file: File) = suspendCancellableCoroutine<Unit> { cont ->
     val p = MediaPlayer()
-    hold(p)
     cont.invokeOnCancellation {
         runCatching { p.stop() }
         p.release()
-        hold(null)
     }
     p.setOnCompletionListener {
         p.release()
-        hold(null)
         if (cont.isActive) cont.resume(Unit)
     }
     p.setOnErrorListener { _, _, _ ->
         p.release()
-        hold(null)
         if (cont.isActive) cont.resumeWithException(IllegalStateException("can't play ${file.name}"))
         true
     }
@@ -38,7 +33,6 @@ internal suspend fun playToEnd(file: File, hold: (MediaPlayer?) -> Unit) = suspe
         p.start()
     } catch (e: Exception) {
         p.release()
-        hold(null)
         if (cont.isActive) cont.resumeWithException(e)
     }
 }

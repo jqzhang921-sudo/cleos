@@ -1,5 +1,6 @@
 package com.cleo.cleos.qa
 
+import com.cleo.cleos.ui.letters.instantStacks
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -30,6 +31,26 @@ class EnvelopePreviewQaActivity : ComponentActivity() {
         val compare = intent.getBooleanExtra("compare", false)
         val at = System.currentTimeMillis() - 60_000
         setContent {
+            if(intent.getBooleanExtra("stack",false)) {
+                var expanded by remember { mutableStateOf<String?>(null) }
+                val letters = remember { List(4) { i ->
+                    LetterEntity(id=i+1L,companionId=1,author=if(i==0) LetterEntity.AUTHOR_ME else LetterEntity.AUTHOR_AI,
+                        content="Demo",createdAt=at-i*60000L,deliverAt=at-i*60000L,sourceType=LetterEntity.INSTANT,
+                        title=listOf("写给冬天的你","第一场雪","午后的阳光","见字如晤")[i],
+                        envelope=InstantLetterData.encode(EnvelopeThemes.builtIn[i]))
+                } }
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color(0xFFF9F4FA),Color(0xFFE0F3EE))))
+                    .statusBarsPadding().padding(14.dp)) {
+                    instantStacks(mapOf("2026年12月" to letters),expanded,{expanded=if(expanded==it)null else it},
+                        "Cleo","小雪",true,{},{})
+                }
+                return@setContent
+            }
+            if(intent.getBooleanExtra("editor",false)) {
+                MaterialTheme { com.cleo.cleos.ui.letters.EnvelopeThemePicker(onDismiss={finish()}) }
+                return@setContent
+            }
             MaterialTheme {
                 var action by remember { mutableStateOf("轻点信封 · 长按菜单") }
                 Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFBCAACF), Color(0xFFF2E8ED))))
@@ -37,7 +58,11 @@ class EnvelopePreviewQaActivity : ComponentActivity() {
                     verticalArrangement=Arrangement.spacedBy(16.dp)) {
                     Text(action)
                     val textured=EnvelopeThemes.builtIn.last()
-                    val themes=if(compare) listOf(textured,textured.copy(id="flat-preview",decoration="none"))
+                    val themes=if(intent.getBooleanExtra("studio",false)) com.cleo.cleos.data.Stationery.shapes.mapIndexed { index,shape ->
+                            com.cleo.cleos.data.Stationery.pair(EnvelopeThemes.builtIn[listOf(1,0,2,10)[index]].copy(
+                                finish=com.cleo.cleos.data.Finish(shape=shape,signature="Cleo",imprint=if(index==1)"信" else "C",closure=if(index==1)"印章" else "火漆")
+                            ),com.cleo.cleos.data.Stationery.presets[index])
+                        } else if(compare) listOf(textured,textured.copy(id="flat-preview",decoration="none"))
                         else if(small) listOf(textured.copy(envelope=0xFF282D48,envelopeInk=0xFFFFFCFF))
                         else listOf(textured,EnvelopeThemes.builtIn[0],textured.copy(id="custom-preview",envelope=0xFF282D48,envelopeInk=0xFFFFFCFF))
                     themes.forEachIndexed { i,theme ->

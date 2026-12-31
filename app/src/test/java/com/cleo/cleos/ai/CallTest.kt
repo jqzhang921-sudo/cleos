@@ -17,6 +17,22 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 class CallTest {
+    @Test
+    fun hangingUpRequiresTheCallOnlyToolAndEmptyArguments() {
+        assertTrue(CallHangUp.requested(ToolCall("1", CallHangUp.NAME, "{}")))
+        assertFalse(CallHangUp.requested(ToolCall("1", CallHangUp.NAME, """{"call_id":42}""")))
+        assertFalse(CallHangUp.requested(ToolCall("1", CallHangUp.NAME, "我先挂了")))
+        assertFalse(ToolSpecs.offered(ToolGroup.entries.toSet(), incomingCalls = true).any { it.name == CallHangUp.NAME })
+    }
+
+    @Test
+    fun callHistoryIdentifiesWhoHungUpAndReadsOlderRecords() {
+        val old = requireNotNull(CallRecords.decode("""{"answeredAt":1000,"endedAt":3000}"""))
+        assertFalse(old.endedByTa)
+        val endedByTa = requireNotNull(CallRecords.decode(CallRecords.encode(old.copy(endedByTa = true))))
+        assertEquals("TA 已挂断 · 00:02", CallRecords.label(endedByTa))
+    }
+
     // What the TA writes, cut into what is said piece by piece.
 
     /** [text] streamed a character at a time, the way deltas come, then ended. */

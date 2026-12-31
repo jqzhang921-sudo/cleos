@@ -10,6 +10,20 @@ import kotlinx.serialization.json.contentOrNull
 enum class RequestFeature { Tools, Images, Thinking }
 
 internal object ChatCompatibility {
+    private val mandatoryThinking = Regex(
+        """\benable_thinking\b.{0,32}(?:restricted to|must be|only supports?)\s+['"]?true\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    fun requiresThinking(message: String) = mandatoryThinking.containsMatchIn(message)
+
+    const val MINIMUM_THINKING_BUDGET = 1024
+    private val minimumThinkingBudget = Regex(
+        """\bthinking\.budget_tokens\s+must\s+be\s+at\s+(?:least\s+)?1,?024\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun requiresMinimumThinkingBudget(message: String): Boolean = minimumThinkingBudget.containsMatchIn(message)
+
     private val contentType = Regex("""\bmessages(?:\[\d+\]|\.\d+)?\.content(?:\[\d+\]|\.\d+)?\.type\b""")
     private val textOnlyRange = Regex("""(?:取值范围|allowed values|supported values)\s*[:：]?\s*\[\s*['"]text['"]\s*]""")
 

@@ -13,6 +13,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatRowsTest {
+    @Test fun streamingDoesNotVisitTheOldHistoryBeyondTheFirstBoundary() {
+        var reads = 0
+        val history = object : AbstractList<ChatRow>() {
+            override val size = 10000
+            override fun get(index: Int): ChatRow { reads++; return ChatRow.Stamp(index.toLong()) }
+        }
+        val rows = withLiveRows(history, emptyList(), StreamingReply(1,"正在回复",thinking=false),true)
+        assertEquals(10001, rows.size)
+        assertTrue(rows.first() is ChatRow.Live)
+        assertEquals(ChatRow.Stamp(9999), rows.last())
+        assertTrue(reads <= 2)
+    }
+
+    @Test fun callChatMessagesAppearAsBubblesWhileSpokenCaptionsStayInTheCall() {
+        val record = MessageEntity(1, 1, "call", "通话", 1)
+        val written = user(2).copy(call = 1, callChat = true)
+        val spoken = MessageEntity(3, 1, "assistant", "这句读出来", 3, call = 1)
+        val answer = MessageEntity(4, 1, "assistant", "这句留在聊天框", 4, call = 1, callChat = true)
+        val visible = buildRows(listOf(record, written, spoken, answer)).filterIsInstance<ChatRow.Message>()
+        assertEquals(listOf(answer, written, record), visible.map { it.message })
+    }
+
     @Test fun requestedThinkingWaitStaysAnUnstoredLiveIndicatorWithoutInventingThoughtContent() {
         val waiting = StreamingReply(1, "", thinking = false, awaitingThinking = true)
         val messages = listOf(user(1)); val before = messages.toList()
@@ -32,6 +54,36 @@ class ChatRowsTest {
     private fun tool(id: Long, callId: Long, note: String = "翻了记忆") =
         MessageEntity(id, 1, "tool", "完整结果$id", id, toolCallId = "c$callId", note = note)
     private fun groups(rows: List<ChatRow>) = rows.filterIsInstance<ChatRow.Activity>()
+
+    @Test fun plainModeKeepsToolsBetweenParagraphsAndOneFooter() {
+        fun words(id: Long, body: String) = MessageEntity(id, 1, "assistant", body, id)
+        val messages = listOf(user(1), words(2, "第一段"), tool(3, 2), tool(4, 2),
+            words(5, "第二段"), tool(6, 5), words(7, "第三段"))
+        val visible = buildRows(messages, plain = true).asReversed()
+        assertEquals(listOf("第一段", "3,4", "第二段", "6", "第三段"), visible.mapNotNull {
+            when (it) {
+                is ChatRow.Activity -> it.events.joinToString(",") { e -> e.messageId.toString() }
+                is ChatRow.Message -> it.message.content.takeIf { _ -> it.message.role == "assistant" }
+                else -> null
+            }
+        })
+        val replies = visible.filterIsInstance<ChatRow.Message>().drop(1)
+        assertTrue(replies.take(2).all { it.plainParts?.isEmpty() == true })
+        assertEquals("第一段\n\n第二段\n\n第三段", plainReplyText(replies.last().plainParts!!))
+        val next = buildRows(messages + user(8) + words(9, "下一轮"), plain = true)
+        assertNull((next.first() as ChatRow.Message).plainParts)
+        assertEquals(1, groups(buildRows(messages)).size)
+    }
+
+    @Test fun liveProcessStaysAfterEarlierWordsInPlainMode() {
+        val messages = listOf(user(1), thought(2, "先说一句"), tool(3, 2))
+        val stored = buildRows(messages, plain = true)
+        val live = withLiveRows(stored, messages, StreamingReply(1, "", true, thought = "继续"), true, plain = true)
+        assertTrue((live.first() as ChatRow.Activity).live)
+        assertEquals(listOf(3L, null), groups(live).first().events.map { it.messageId })
+        assertTrue((live[1] as ChatRow.Message).plainParts?.isEmpty() == true)
+        assertEquals(listOf(2L), groups(live).last().events.map { it.messageId })
+    }
 
     @Test fun alternatingThoughtsToolsAndFinalThoughtBecomeOneOrderedPanelWithoutChangingMessages() {
         val messages = listOf(user(1), thought(2), tool(3, 2), thought(4), tool(5, 4), thought(6, "最后的回复"))

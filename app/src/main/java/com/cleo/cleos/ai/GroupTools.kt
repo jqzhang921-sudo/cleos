@@ -18,8 +18,7 @@ data class GroupToolTrace(val records: List<GroupToolRecord> = emptyList(), val 
 
 /** A name allowlist, not a group allowlist: Photos also offers a send operation in private chat. */
 object GroupToolRules {
-    const val MAX_CALLS = 6
-    const val MAX_ROUNDS = 3
+    const val MAX_BATCH = 6
     const val MAX_ARGUMENTS = 4096
     const val MAX_RESULT = 6000
     private val json = Json
@@ -38,7 +37,7 @@ object GroupToolRules {
     fun validate(raw: String): Boolean = runCatching {
         require(raw.length <= 400_000)
         val trace = json.decodeFromString<GroupToolTrace>(raw)
-        require(trace.notice.length <= 300 && trace.records.size <= MAX_CALLS)
+        require(trace.notice.length <= 500 && trace.records.size <= MAX_BATCH * ToolRoundBudget.SAFETY_LIMIT)
         require(trace.records.map { it.id }.distinct().size == trace.records.size)
         trace.records.forEach { row ->
             require(row.id.isNotBlank() && row.id.length <= 160 && row.name.matches(Regex("[A-Za-z0-9_-]{1,120}")))
@@ -81,7 +80,7 @@ object GroupToolReply {
         onTrace: suspend (GroupToolTrace) -> Unit = {},
         onStage: (GroupReplyStage) -> Unit = {}, timeoutMillis: Long = GroupReplyEngine.REPLY_TIMEOUT_MS,
         hasPhotos: () -> Boolean = { false }, imageNotice: String = "", hasSpeech: () -> Boolean = { false },
-        literalAllowed: Boolean = false, onText: (String) -> Unit): String {
+        literalAllowed: Boolean = false, settings: AppSettings = AppSettings(), onText: (String) -> Unit): String {
         require(timeoutMillis > 0 && offered.all { it.name in GroupToolRules.names } && offered.map { it.name }.distinct().size == offered.size)
         var shown = ""
         var trace = GroupToolTrace(notice = imageNotice.take(500))
@@ -89,7 +88,7 @@ object GroupToolReply {
         var messages = initial
         var specs = offered
         var useThinking = thinking
-        var rounds = 0
+        val budget = ToolRoundBudget(settings)
         val seen = mutableSetOf<String>()
         return withTimeoutOrNull(timeoutMillis) {
             if (trace.notice.isNotBlank()) onTrace(trace)
@@ -105,7 +104,7 @@ object GroupToolReply {
                 val reasoning = StringBuilder()
                 var calls = emptyList<ToolCall>()
                 try {
-                    stream(messages, specs, useThinking).collect { event ->
+                    stream(budget.messages(messages), budget.specs(specs), useThinking).collect { event ->
                         currentCoroutineContext().ensureActive()
                         when (event) {
                             is ChatEvent.Delta -> {
@@ -149,13 +148,14 @@ object GroupToolReply {
                 currentCoroutineContext().ensureActive()
                 val accepted = WakeOutput.message(body.toString(), proactive = false, literalAllowed)
                 display(accepted.orEmpty())
-                if (calls.isEmpty()) {
+                if (calls.isEmpty() || budget.finishing) {
                     check(shown.isNotBlank() || hasPhotos() || hasSpeech()) {
-                        if (accepted == null) WakeOutput.BLOCKED_REPLY else "TA 没有返回文字、图片或语音，请重试"
+                        if (budget.finishing && calls.isNotEmpty()) "达到本轮工具次数上限，没有执行更多操作，可以重新提问"
+                        else if (accepted == null) WakeOutput.BLOCKED_REPLY else "TA 没有返回文字、图片或语音，请重试"
                     }
                     return@withTimeoutOrNull shown.trim()
                 }
-                check(rounds < GroupToolRules.MAX_ROUNDS && seen.size + calls.size <= GroupToolRules.MAX_CALLS) {
+                check(calls.size <= GroupToolRules.MAX_BATCH) {
                     "达到本轮工具次数上限，没有执行更多操作，可以重新提问"
                 }
                 check(calls.map { it.id }.distinct().size == calls.size && calls.none { it.id in seen }) { "工具编号重复，没有重复执行操作" }
@@ -163,6 +163,13 @@ object GroupToolReply {
                     "工具调用格式不完整，没有执行操作"
                 }
                 check(calls.all { it.arguments.length <= GroupToolRules.MAX_ARGUMENTS }) { "工具参数太长，没有执行操作" }
+                // Reserve space for JSON escaping of results and notes before any side effects.
+                val reserve = calls.sumOf { Json.encodeToString(it.arguments).length +
+                    6 * (GroupToolRules.MAX_RESULT + 160 + 160) + 300 }
+                if (GroupToolRules.encode(trace).length + reserve > 396_000) {
+                    budget.finish()
+                    continue
+                }
                 seen.addAll(calls.map { it.id })
                 val results = mutableListOf<ApiMessage>()
                 onStage(GroupReplyStage.TOOLS)
@@ -194,7 +201,7 @@ object GroupToolReply {
                     results += ApiMessage("tool", record.result, toolCallId = call.id)
                 }
                 messages = messages + ApiMessage("assistant", accepted.orEmpty(), calls, reasoning = reasoning.toString().ifEmpty { null }) + results
-                rounds++
+                budget.record(calls)
             }
             @Suppress("UNREACHABLE_CODE") ""
         } ?: throw GroupReplyTimeoutException()

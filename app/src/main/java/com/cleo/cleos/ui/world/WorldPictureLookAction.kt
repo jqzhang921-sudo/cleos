@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,7 +26,7 @@ internal fun WorldPictureLookAction(ta: CompanionEntity, picture: WorldPictureEn
     val used = state?.takeIf { it.day == LocalDate.now().toEpochDay() }?.let { (it.attempts - if (it.token != null) 1 else 0).coerceAtLeast(0) } ?: 0
     Text(latest?.let { "TA 看过这张图 · " + Instant.ofEpochMilli(it.createdAt).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("M月d日 HH:mm")) }
         ?: "TA 尚未确认看过这张图", color = p.contentSecondary, fontSize = 12.sp)
-    Text("让 TA 看时，这一张图片、来源说明和角色设定会发送到这位 TA 的模型接口；需要支持看图的模型。与阅读共用每天 ${WorldReading.DAILY} 次机会，今天已用 $used 次。失败或停止会退回。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+    ExpandableHint("让 TA 看时，这一张图片、来源说明和角色设定会发送到这位 TA 的模型接口；需要支持看图的模型。与阅读共用每天 ${WorldReading.DAILY} 次机会，今天已用 $used 次。失败或停止会退回。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = { if (looking) c.world.cancel(ta.id) else c.world.startPicture(ta.id, ta.createdAt, picture) },
             enabled = looking || ta.id !in busy && used < WorldReading.DAILY) {

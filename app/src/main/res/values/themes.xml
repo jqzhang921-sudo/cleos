@@ -1,10 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Compose draws everything; the window theme only matters for the first frame
-         and the system splash, so it just needs the right background colour. -->
+    <!-- Fallback for native controls outside the Compose color scheme. -->
     <style name="Theme.Cleos" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#605291</item>
+        <item name="android:colorControlActivated">#605291</item>
         <item name="android:windowBackground">@color/window_background</item>
     </style>
 
     <color name="window_background">#FFF3EEF6</color>
+    <style name="Theme.Cleos.Summon" parent="Theme.Cleos">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.32</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
 </resources>

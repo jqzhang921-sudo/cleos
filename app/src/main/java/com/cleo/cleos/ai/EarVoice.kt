@@ -13,6 +13,9 @@ import android.os.Build
 import android.util.Log
 import com.cleo.cleos.data.ImageStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -53,14 +56,15 @@ class EarVoice(context: Context, private val images: ImageStore) {
     }
 
     /** [name] (a voice message's file in ImageStore) made to play beside the ear; null when it can't be, and it plays as it is. */
-    suspend fun prepared(name: String): File? = withContext(Dispatchers.Default) {
+    suspend fun prepared(name: String, source: File = images.file(name)): File? = withContext(Dispatchers.Default) {
         val out = File(dir, "$name.ear.wav")
         if (out.exists()) return@withContext out
         making.withLock {
             if (out.exists()) return@withLock out
             try {
                 val started = System.currentTimeMillis()
-                val pcm = Pcm.mono(images.file(name))
+                val decoding = currentCoroutineContext()
+                val pcm = Pcm.mono(source) { decoding.ensureActive() }
                 val h = byRate.getOrPut(pcm.rate) { hrirs.resampled(pcm.rate) }
                 val stereo = Binaural.render(pcm.samples, h, Random.Default)
                 dir.mkdirs()
@@ -69,6 +73,8 @@ class EarVoice(context: Context, private val images: ImageStore) {
                 tmp.renameTo(out)
                 Log.i(TAG, "made ${pcm.samples.size / pcm.rate.toFloat()}s at ${pcm.rate} Hz in ${System.currentTimeMillis() - started} ms")
                 out
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "can't make it: ${e.javaClass.simpleName}: ${e.message}")
                 null

@@ -26,8 +26,10 @@ internal object ToolDetails {
     /** The name the model called the tool by, for a "tool" row (null when its turn is gone). */
     fun nameOf(messages: List<MessageEntity>, row: MessageEntity): String? = callOf(messages, row)?.name
 
-    private fun callOf(messages: List<MessageEntity>, row: MessageEntity): ToolCall? {
-        val at = messages.indexOfFirst { it.id == row.id }
+    fun nameAt(messages: List<MessageEntity>, at: Int): String? = callOf(messages, messages[at], at)?.name
+
+    private fun callOf(messages: List<MessageEntity>, row: MessageEntity,
+                       at: Int = messages.indexOfFirst { it.id == row.id }): ToolCall? {
         val id = row.toolCallId
         return if (id == null || at < 0) null else (at - 1 downTo 0).firstNotNullOfOrNull { i ->
             val m = messages[i]

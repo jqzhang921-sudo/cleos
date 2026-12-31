@@ -19,7 +19,6 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -32,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cleo.cleos.data.db.ChatVersionEntity
 import com.cleo.cleos.glass.LocalGlassPalette
+import com.cleo.cleos.ui.common.FrostedBottomSheet
 
 @Composable
 internal fun ChatVersionButton(modifier: Modifier, onClick: () -> Unit) {
@@ -52,7 +52,7 @@ internal fun ChatVersionSheet(
     onSelect: (Long) -> Unit,
 ) {
     val palette = LocalGlassPalette.current
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    FrostedBottomSheet(onDismissRequest = onDismiss) {
         Text("消息版本", Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp),
             color = palette.content, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 390.dp),

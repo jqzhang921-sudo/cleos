@@ -22,6 +22,7 @@ import com.cleo.cleos.data.WorldSerialData
 import com.cleo.cleos.data.WorldSerials
 import com.cleo.cleos.data.db.*
 import com.cleo.cleos.glass.LocalGlassPalette
+import com.cleo.cleos.ui.common.FrostedBottomSheet
 import com.cleo.cleos.ui.common.appContainer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -56,7 +57,7 @@ internal fun NotebookSerialEditor(owner: CompanionEntity, draft: NotebookSerialD
         else if (target == SheetValue.Hidden && draft.dirty) { discarding = true; false }
         else true
     })
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheet, containerColor = p.card.tint.copy(alpha = .98f), contentColor = p.content) {
+    FrostedBottomSheet(onDismissRequest = dismiss, sheetState = sheet) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.88f).imePadding().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (draft.before == null) "新建连载" else "整理连载", fontSize = 19.sp, fontWeight = FontWeight.Medium)
             Text("只整理目录，原文各自保留。用上下箭头调整章节顺序。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
@@ -126,8 +127,7 @@ internal fun NotebookSerialEditor(owner: CompanionEntity, draft: NotebookSerialD
 @Composable
 internal fun NotebookSerialPicker(row: WorldWritingEntity, books: List<WorldSerialEntity>, onPick: (WorldSerialEntity?) -> Unit, onDismiss: () -> Unit) {
     val p = LocalGlassPalette.current
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = p.card.tint.copy(alpha = .98f), contentColor = p.content) {
+    FrostedBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 500.dp).padding(horizontal = 24.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
             item { Text("把这一篇归入连载", fontSize = 18.sp); Text(row.title, color = p.contentSecondary, fontSize = 13.sp, maxLines = 2) }
             item { TextButton(onClick = { onPick(null) }) { Text("新建连载") } }

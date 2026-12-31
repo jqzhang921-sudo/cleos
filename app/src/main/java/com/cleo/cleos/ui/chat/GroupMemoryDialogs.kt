@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.chat
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import android.content.ClipData
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -35,7 +36,7 @@ internal fun GroupMemoriesDialog(notes: List<GroupMemoryEntity>, sources: Map<Lo
         GlassSurface(Modifier.fillMaxWidth(), style = palette.card, contentPadding = PaddingValues(20.dp)) {
             Column(Modifier.heightIn(max = 570.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("群内小本本", color = palette.content, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Text("只在这个群使用，新加入的伙伴也能看到。长按已发送的消息可以记下；回复时按话题选取相关记录。",
+                ExpandableHint("只在这个群使用，新加入的伙伴也能看到。长按已发送的消息可以记下；回复时按话题选取相关记录。",
                     color = palette.contentSecondary, fontSize = 12.sp)
                 OutlinedTextField(search, { onSearch(it.take(80)) }, label = { Text("找一条记录") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Text("${notes.size} / ${GroupMemoryRules.MAX_NOTES} 条${if (busy) " · 等这轮回复结束再整理" else ""}", color = palette.contentSecondary, fontSize = 12.sp)
@@ -77,7 +78,7 @@ internal fun EditGroupMemoryDialog(note: GroupMemoryEntity?, source: GroupMessag
         GlassSurface(Modifier.fillMaxWidth().imePadding(), style = palette.card, contentPadding = PaddingValues(20.dp)) {
             Column(Modifier.heightIn(max = 550.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(if (note == null) "记到群里" else "修改群内记录", color = palette.content, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Text("整理后保存，只有本群的伙伴会读到；不会写进各自的私人记忆。", color = palette.contentSecondary, fontSize = 12.sp)
+                ExpandableHint("整理后保存，只有本群的伙伴会读到；不会写进各自的私人记忆。", color = palette.contentSecondary, fontSize = 12.sp)
                 if (source != null) Text("来自${if (source.role == "user") "你的" else source.speakerName + "的"}群消息${
                     if (note == null && source.content.length > GroupMemoryRules.MAX_CONTENT) " · 已取前 ${GroupMemoryRules.MAX_CONTENT} 字，请整理" else ""}",
                     color = palette.contentSecondary, fontSize = 12.sp)

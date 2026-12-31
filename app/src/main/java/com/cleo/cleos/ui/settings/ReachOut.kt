@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cleo.cleos.Notifier
 import com.cleo.cleos.ai.LaterRules
 import com.cleo.cleos.ai.RoutineRules
 import com.cleo.cleos.data.db.WakeEntity
@@ -41,27 +42,28 @@ internal fun ReachOutStatus(vm: SettingsViewModel) {
     val context = LocalContext.current
     val wake by vm.lastWake.collectAsStateWithLifecycle()
     val waiting by vm.waiting.collectAsStateWithLifecycle()
-    var allowed by remember { mutableStateOf(vm.notificationsAllowed()) }
+    val nextFreeTopic by vm.nextFreeTopic.collectAsStateWithLifecycle()
+    var allowed by remember { mutableStateOf(vm.messageNotificationsAllowed()) }
     // Back from the system settings, or from the permission dialog.
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { allowed = vm.notificationsAllowed() }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = vm.notificationsAllowed() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { allowed = vm.messageNotificationsAllowed() }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = vm.messageNotificationsAllowed() }
     val now = ZonedDateTime.now()
     fun at(ms: Long) = LaterRules.at(ZonedDateTime.ofInstant(Instant.ofEpochMilli(ms), ZoneId.systemDefault()), now)
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (!allowed) {
-            Text("通知没开：TA 找你的话会在聊天里，但手机不会提醒你。", color = palette.error, fontSize = 12.sp, lineHeight = 17.sp)
+            Text("「TA 的消息」通知已关闭。主动消息仍可在聊天里查看。", color = palette.error, fontSize = 12.sp, lineHeight = 17.sp)
             Chip("去开通知", selected = false) {
                 // Asked in the app once; after that only the system settings can change it.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !vm.settings.value.notificationsAsked) {
+                if (!vm.notificationsAllowed() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !vm.settings.value.notificationsAsked) {
                     vm.markNotificationsAsked()
                     ask.launch(Manifest.permission.POST_NOTIFICATIONS)
                 } else {
-                    context.startActivity(
-                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
+                    val intent = if (vm.notificationsAllowed()) Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_CHANNEL_ID, Notifier.CHANNEL_MESSAGES)
+                    else Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    context.startActivity(intent.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             }
         }
@@ -73,6 +75,13 @@ internal fun ReachOutStatus(vm: SettingsViewModel) {
                 lineHeight = 17.sp,
             )
         }
+        nextFreeTopic?.takeIf { vm.freeTopicEnabled }?.let {
+            Text(
+                if (it > now.toInstant().toEpochMilli()) "下次考虑找你聊天，大约在${at(it)}。"
+                else "这次主动聊天已到计划时间，正在等待后台执行。",
+                color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 17.sp,
+            )
+        }
         vm.habits?.let { h ->
             Text(RoutineRules.describe(h), color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 17.sp)
         }
@@ -80,7 +89,7 @@ internal fun ReachOutStatus(vm: SettingsViewModel) {
             Text("上次：${at(w.at)}，${describe(w)}", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 17.sp)
         }
         Text(
-            "有的手机会把后台任务往后拖，到时候晚一些才想起来，过了时候就不说了。想准一点，在系统设置里给 Cleos 开自启动、允许后台运行。",
+            "省电或锁屏可能推迟后台任务。早晚问候还会等到手机亮屏并解锁。",
             color = palette.contentSecondary,
             fontSize = 12.sp,
             lineHeight = 17.sp,

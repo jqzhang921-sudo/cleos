@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.TabScrollColumn
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.selection.toggleable
@@ -118,7 +119,7 @@ internal fun WorldOutsidePage(ta: CompanionEntity?, articles: List<WorldArticleE
                     Text(if (outsideBusy) "停止本次活动" else "让 TA 看一会")
                 }
             }
-            Text("获取不调用模型；阅读会把摘要发送给这位 TA 的模型。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 19.sp)
+            ExpandableHint("获取不调用模型；阅读会把摘要发送给这位 TA 的模型。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 19.sp)
             if (busy && !outsideBusy) Text("TA 正在其他空间活动，完成后可继续窗外阅读。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 19.sp)
             refresh?.message?.takeIf(String::isNotBlank)?.let { Text(it, color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp) }
             reading?.takeIf { it.companionId == ta?.id && it.space in setOf("outside", "picture") && it.status.isNotBlank() }?.let {
@@ -146,7 +147,7 @@ internal fun WorldOutsidePage(ta: CompanionEntity?, articles: List<WorldArticleE
                 }
                 if (outside.isEmpty()) item(key = "empty") { WorldPanel {
                     Text("窗外还没有见闻", color = p.content, fontSize = 18.sp)
-                    Text("刷新可以带回来源提供的摘要；获取与 TA 已经读过，会分别显示。", color = p.contentSecondary, fontSize = 14.sp, lineHeight = 23.sp)
+                    ExpandableHint("刷新可以带回来源提供的摘要；获取与 TA 已经读过，会分别显示。", color = p.contentSecondary, fontSize = 14.sp, lineHeight = 23.sp)
                 } }
                 else if (shown.isEmpty()) item(key = "empty-filter") { WorldPanel { Text("这个来源没有见闻，可以切回全部来源。", color = p.contentSecondary) } }
                 shown.groupBy { outsideDate(it.createdAt) }.forEach { (day, rows) ->
@@ -165,16 +166,16 @@ internal fun WorldOutsidePage(ta: CompanionEntity?, articles: List<WorldArticleE
                 }
             }
             1 -> {
-                item(key = "trail-scope") { Text("依据现有资料回看最近 ${WorldOutsideViews.TRAIL_LIMIT} 条记录，并非完整活动日志。阅读只显示最近保存的进度；删除资料后，关联记录也不再出现在这里。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp) }
-                if (trail.isEmpty()) item(key = "trail-empty") { WorldPanel { Text("还没有可回看的窗外足迹", color = p.content, fontSize = 17.sp); Text("保存见闻、阅读摘要或留下笔记后，这里会按实际记录显示。", color = p.contentSecondary, fontSize = 14.sp, lineHeight = 23.sp) } }
+                item(key = "trail-scope") { ExpandableHint("依据现有资料回看最近 ${WorldOutsideViews.TRAIL_LIMIT} 条记录，并非完整活动日志。阅读只显示最近保存的进度；删除资料后，关联记录也不再出现在这里。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp) }
+                if (trail.isEmpty()) item(key = "trail-empty") { WorldPanel { Text("还没有可回看的窗外足迹", color = p.content, fontSize = 17.sp); ExpandableHint("保存见闻、阅读摘要或留下笔记后，这里会按实际记录显示。", color = p.contentSecondary, fontSize = 14.sp, lineHeight = 23.sp) } }
                 trail.groupBy { outsideDate(it.at) }.forEach { (day, rows) ->
                     item(key = "trail-day:$day") { Text(day, color = p.contentSecondary, fontSize = 12.sp) }
                     items(rows, key = { it.key }) { step -> WorldOutsideStepCard(step) { onJournal(step.article.id) } }
                 }
             }
             2 -> {
-                item(key = "note-scope") { Text("这里汇集这位 TA 与窗外见闻关联的摘要笔记、曾留的看图感想和问题，与随手本共用已有记录。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp) }
-                if (publicNotes.isEmpty()) item(key = "note-empty") { WorldPanel { Text("还没有留下窗外笔记", color = p.content, fontSize = 17.sp); Text("TA 可以看过以后留几句，也可以不写。书房与私人随笔仍在随手本。", color = p.contentSecondary, fontSize = 14.sp, lineHeight = 23.sp) } }
+                item(key = "note-scope") { ExpandableHint("这里汇集这位 TA 与窗外见闻关联的摘要笔记、曾留的看图感想和问题，与随手本共用已有记录。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp) }
+                if (publicNotes.isEmpty()) item(key = "note-empty") { WorldPanel { Text("还没有留下窗外笔记", color = p.content, fontSize = 17.sp); ExpandableHint("TA 可以看过以后留几句，也可以不写。书房与私人随笔仍在随手本。", color = p.contentSecondary, fontSize = 14.sp, lineHeight = 23.sp) } }
                 items(publicNotes, key = { it.key }) { note -> WorldOutsideNoteCard(note, { onJournal(note.article.id) }, onLookup) }
             }
         }

@@ -7,6 +7,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.await
 import androidx.work.workDataOf
 import com.cleo.cleos.CleosApp
 import com.cleo.cleos.Notifier
@@ -87,7 +88,7 @@ class FollowUps(
         }
     }
 
-    private fun schedule(id: Long, anchor: Long, at: Long, policy: ExistingWorkPolicy = ExistingWorkPolicy.REPLACE) {
+    private suspend fun schedule(id: Long, anchor: Long, at: Long, policy: ExistingWorkPolicy = ExistingWorkPolicy.REPLACE) {
         timers.remove(id)?.cancel()
         val timer = scope.launch(start = CoroutineStart.LAZY) {
             delay((at - System.currentTimeMillis()).coerceAtLeast(0))
@@ -99,8 +100,8 @@ class FollowUps(
             .setInitialDelay((at - System.currentTimeMillis()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
             .setInputData(workDataOf("conversation" to id, "anchor" to anchor))
             .build()
-        work.enqueueUniqueWork(name(id), policy, request)
         timer.start()
+        work.enqueueUniqueWork(name(id), policy, request).await()
     }
 
     fun restore() = scope.launch {
@@ -123,15 +124,16 @@ class FollowUps(
             val ta = db.companions().get(row.companionId) ?: return
             val now = System.currentTimeMillis()
             val unanswered = db.wakes().sentSince(ta.id, db.messages().lastUserFor(ta.id) ?: 0L)
+            val heldForSilence = LaterRules.unansweredLimitReached(unanswered, ta.proactiveWithoutReply)
             if (!FollowUpRules.eligible(ta.followUpEnabled, anchor, latest(id)?.id, row.followUpAt, now,
-                    chat.busy(id) || chat.isTyping(id)) || revision(id) != version || unanswered >= LaterRules.UNANSWERED_MAX) {
+                    chat.busy(id) || chat.isTyping(id)) || revision(id) != version || heldForSilence) {
                 db.conversations().cancelFollowUp(id)
                 activities.record(ta.id, id, com.cleo.cleos.data.db.WakeActivityEntity.FOLLOW_UP,
                     com.cleo.cleos.data.db.WakeActivityEntity.HELD,
                     when {
                         !ta.followUpEnabled -> "还有句话已关闭"
                         row.followUpAt != null && now - row.followUpAt > FollowUpRules.GRACE_MS -> "执行较晚，这次补充已过时"
-                        unanswered >= LaterRules.UNANSWERED_MAX -> "前面主动消息还没回，先保持安静"
+                        heldForSilence -> "前面主动消息还没回，先保持安静"
                         else -> "对话状态改变或正在聊天，取消这次补充"
                     })
                 return
@@ -141,9 +143,12 @@ class FollowUps(
             ta
         }
         val result = chat.wake(id, FollowUpRules.instruction, followUp = true, source = com.cleo.cleos.data.db.WakeActivityEntity.FOLLOW_UP, allowed = {
+            val current = db.companions().get(ta.id)
             revision(id) == version && !chat.isTyping(id) &&
-                db.companions().get(ta.id)?.followUpEnabled == true && latest(id)?.id == anchor &&
-                db.wakes().sentSince(ta.id, db.messages().lastUserFor(ta.id) ?: 0L) < LaterRules.UNANSWERED_MAX
+                current != null && current.followUpEnabled && latest(id)?.id == anchor &&
+                !LaterRules.unansweredLimitReached(
+                    db.wakes().sentSince(ta.id, db.messages().lastUserFor(ta.id) ?: 0L), current.proactiveWithoutReply,
+                )
         })
         if (result is ChatRepository.WakeResult.Sent) {
             db.withTransaction {

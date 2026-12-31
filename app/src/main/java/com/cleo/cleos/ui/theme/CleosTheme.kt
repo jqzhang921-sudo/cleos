@@ -111,7 +111,7 @@ fun CleosTheme(settings: AppSettings, images: ImageStore, content: @Composable (
         }
     }
 
-    MaterialTheme(colorScheme = colorSchemeFor(palette)) {
+    MaterialTheme(colorScheme = remember(palette) { colorSchemeFor(palette) }) {
         CompositionLocalProvider(
             LocalGlassPalette provides palette,
             LocalGlassAutoTint provides palette.autoTint,
@@ -120,6 +120,9 @@ fun CleosTheme(settings: AppSettings, images: ImageStore, content: @Composable (
         ) {
             Box(Modifier.fillMaxSize()) {
                 Wallpaper(custom, dark, images, wallpaperBackdrop)
+                if (custom != null && custom.startsWith("motion-")) {
+                    com.cleo.cleos.ui.wallpaper.MotionPaper(custom, images, settings.wallpaperSound)
+                }
                 content()
             }
         }
@@ -178,7 +181,26 @@ private fun Wallpaper(file: String?, dark: Boolean, images: ImageStore, backdrop
     }
 }
 
-private fun colorSchemeFor(p: GlassPalette) = if (p.dark) {
+private fun colorSchemeFor(p: GlassPalette): androidx.compose.material3.ColorScheme {
+    val base = baseScheme(p)
+    val accent = p.accentContent
+    val selected = androidx.compose.ui.graphics.lerp(base.surface, accent, if (p.dark) .18f else .115f)
+    return base.copy(
+        primary = accent,
+        primaryContainer = selected, onPrimaryContainer = base.onSurface,
+        secondaryContainer = selected, onSecondaryContainer = base.onSurface,
+        onSecondary = base.onPrimary,
+        tertiary = accent, onTertiary = base.onPrimary,
+        tertiaryContainer = selected, onTertiaryContainer = base.onSurface,
+        surfaceTint = accent,
+        surfaceVariant = androidx.compose.ui.graphics.lerp(base.surface, accent, .075f),
+        surfaceContainerHigh = androidx.compose.ui.graphics.lerp(base.surface, accent, if (p.dark) .07f else .035f),
+        surfaceContainerHighest = androidx.compose.ui.graphics.lerp(base.surface, accent, if (p.dark) .13f else .09f),
+        inversePrimary = if (p.dark) p.accent else androidx.compose.ui.graphics.lerp(Color.White, accent, .35f),
+    )
+}
+
+private fun baseScheme(p: GlassPalette) = if (p.dark) {
     darkColorScheme(
         primary = p.accentContent,
         onPrimary = Color(0xFF15131B),

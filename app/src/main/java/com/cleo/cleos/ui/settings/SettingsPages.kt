@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.settings
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Forum
@@ -93,7 +95,8 @@ enum class SettingsPage(val title: String) {
     fun subtitle(taName: String): String? = when (this) {
         Profile, Model, Behavior -> taName
         Voice -> "共用平台 · 音色可分别设置"
-        Abilities, Mcp -> "所有 TA 共用"
+        Abilities -> "陪我自律、安静地一起听按 TA 设置"
+        Mcp -> "所有 TA 共用"
         else -> null
     }
 
@@ -104,7 +107,7 @@ enum class SettingsPage(val title: String) {
 
 /** The switches on the abilities page, for the count on the list. */
 internal val ABILITIES = listOf(
-    ToolGroup.Messages, ToolGroup.Speak, ToolGroup.Stickers, ToolGroup.Pat, ToolGroup.Feed, ToolGroup.FeedActions, ToolGroup.Photos,
+    ToolGroup.Messages, ToolGroup.Speak, ToolGroup.Stickers, ToolGroup.Pat, ToolGroup.Feed, ToolGroup.FeedActions, ToolGroup.Photos, ToolGroup.GenerateImage, ToolGroup.WalletGifts,
     ToolGroup.Todos, ToolGroup.Memory, ToolGroup.WorldRecall, ToolGroup.Lore, ToolGroup.AiDiary, ToolGroup.Diary, ToolGroup.Secrets, ToolGroup.Letters,
     ToolGroup.PhoneBattery, ToolGroup.PhoneUsage, ToolGroup.PhoneAppUsage, ToolGroup.Weather, ToolGroup.Location, ToolGroup.Alarm, ToolGroup.Calendar, ToolGroup.Music, ToolGroup.Avatar,
 )
@@ -119,6 +122,9 @@ internal fun SettingsDirectory(vm: SettingsViewModel, onOpenLore: (Long) -> Unit
     val companions by vm.companions.collectAsStateWithLifecycle()
     val lore by vm.lore.collectAsStateWithLifecycle()
     val hasKey by vm.chat.activeHasKey.collectAsStateWithLifecycle()
+    val chatGpt by vm.chatGptAccount.profiles.collectAsStateWithLifecycle(
+        initialValue = com.cleo.cleos.ai.ChatGptProfiles(),
+    )
     val ta = companions.firstOrNull { it.id == vm.companionId }
     val name = vm.aiName.trim().ifEmpty { "TA" }
     var switching by remember { mutableStateOf(false) }
@@ -155,6 +161,10 @@ internal fun SettingsDirectory(vm: SettingsViewModel, onOpenLore: (Long) -> Unit
         val heard = vm.spoken.activeModel.trim().takeIf { vm.spokenOn && vm.spoken.activeUrl.isNotBlank() }
         val model = listOfNotNull(service, vm.chat.activeModel.trim(), heard?.let { "电话和语音用 $it" }).filter { it.isNotEmpty() }.joinToString(" · ")
         when {
+            vm.chat.activeUrl == com.cleo.cleos.ai.CHATGPT_ROUTE -> {
+                val status = if (chatGpt.active?.hasPlan == true) "使用 ChatGPT 套餐" else "请连接 ChatGPT"
+                Entry(Icons.Rounded.Memory, "模型", "$model · $status") { onOpen(SettingsPage.Model) }
+            }
             vm.chat.activeUrl.isBlank() -> Entry(Icons.Rounded.Memory, "模型", "还没接上模型", palette.error) { onOpen(SettingsPage.Model) }
             !hasKey -> Entry(Icons.Rounded.Memory, "模型", "$model · 还没填 Key", palette.error) { onOpen(SettingsPage.Model) }
             else -> Entry(Icons.Rounded.Memory, "模型", model) { onOpen(SettingsPage.Model) }
@@ -333,30 +343,29 @@ internal fun ExplainedSwitch(title: String, line: String, full: String?, checked
         Column(
             Modifier
                 .weight(1f)
-                .animateContentSize()
                 .then(
                     if (full == null) Modifier
-                    else Modifier.clickable(interactionSource = null, indication = null, onClickLabel = if (open) "收起说明" else "展开说明") { open = !open },
+                    else Modifier.animateContentSize()
+                        .clickable(interactionSource = null, indication = null, onClickLabel = if (open) "收起说明" else "展开说明") { open = !open },
                 ),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(title, color = palette.content, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            if (open && full != null) {
-                Text(full, color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 17.sp)
+            if (full == null) {
+                ExpandableHint(line, lineHeight = 17.sp)
             } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = if (open) Alignment.Top else Alignment.CenterVertically) {
                     Text(
-                        line,
+                        if (open) full else line,
                         color = palette.contentSecondary,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
-                        maxLines = 1,
+                        maxLines = if (open) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (full != null) {
-                        Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = palette.contentSecondary, modifier = Modifier.size(16.dp))
-                    }
+                    Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null, tint = palette.contentSecondary, modifier = Modifier.size(16.dp))
                 }
             }
         }

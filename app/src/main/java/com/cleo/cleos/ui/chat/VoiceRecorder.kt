@@ -25,6 +25,9 @@ class VoiceRecorder(private val dir: File, private val prefix: String = "voice_"
 
     @Volatile private var running = false
 
+    @Volatile var failure: String? = null
+        private set
+
     @Volatile private var bytes = 0L
 
     /** How loud it is right now, 0 to 1, for the indicator. */
@@ -34,22 +37,30 @@ class VoiceRecorder(private val dir: File, private val prefix: String = "voice_"
     /** Starts recording; false when the microphone can't be opened. The permission is asked for before. */
     @SuppressLint("MissingPermission")
     fun start(): Boolean {
-        if (running) return false
+        if (running || worker?.isAlive == true) return false
+        failure = null
+        if (!dir.isDirectory && !dir.mkdirs()) return false
         val min = AudioRecord.getMinBufferSize(Voice.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (min <= 0) return false
-        val r = runCatching {
-            AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, Voice.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, Voice.RATE))
-        }.getOrNull() ?: return false
-        if (r.state != AudioRecord.STATE_INITIALIZED) {
-            r.release()
-            return false
-        }
         val f = File(dir, "${prefix}${System.currentTimeMillis()}_${(1000..9999).random()}.wav")
-        val out = runCatching { RandomAccessFile(f, "rw") }.getOrNull()
-        if (out == null || runCatching { r.startRecording() }.isFailure) {
-            out?.close()
+        val out = runCatching { RandomAccessFile(f, "rw") }.getOrNull() ?: return false
+        // Some ROMs grant the microphone but do not initialize the recognition source.
+        val r = listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC).firstNotNullOfOrNull { source ->
+            val candidate = runCatching {
+                AudioRecord(source, Voice.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, Voice.RATE))
+            }.getOrNull() ?: return@firstNotNullOfOrNull null
+            if (runCatching {
+                    check(candidate.state == AudioRecord.STATE_INITIALIZED)
+                    candidate.startRecording()
+                    candidate.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                }.getOrDefault(false)) candidate else {
+                candidate.release()
+                null
+            }
+        }
+        if (r == null) {
+            out.close()
             f.delete()
-            r.release()
             return false
         }
         record = r
@@ -60,27 +71,36 @@ class VoiceRecorder(private val dir: File, private val prefix: String = "voice_"
         worker = thread(name = "voice") {
             val buf = ShortArray(Voice.RATE / 20)
             val pcm = ByteBuffer.allocate(buf.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-            out.use {
-                // The header goes in last, once the length is known.
-                it.write(ByteArray(44))
-                while (running) {
-                    val received = r.read(buf, 0, buf.size)
-                    val n = minOf(received, ((Voice.RATE * 2L * Voice.MAX_MS / 1000 - bytes) / 2).toInt())
-                    if (n < 0) break
-                    if (n == 0) continue
-                    pcm.clear()
-                    var sum = 0.0
-                    for (i in 0 until n) {
-                        pcm.putShort(buf[i])
-                        sum += buf[i].toDouble() * buf[i]
+            try {
+                out.use {
+                    // The header goes in last, once the length is known.
+                    it.write(ByteArray(44))
+                    while (running) {
+                        val received = r.read(buf, 0, buf.size)
+                        val n = minOf(received, ((Voice.RATE * 2L * Voice.MAX_MS / 1000 - bytes) / 2).toInt())
+                        if (n < 0) {
+                            if (running) failure = "录音中断了，请检查话筒占用后重录"
+                            break
+                        }
+                        if (n == 0) continue
+                        pcm.clear()
+                        var sum = 0.0
+                        for (i in 0 until n) {
+                            pcm.putShort(buf[i])
+                            sum += buf[i].toDouble() * buf[i]
+                        }
+                        it.write(pcm.array(), 0, n * 2)
+                        bytes += n * 2
+                        level = (sqrt(sum / n) / 5000.0).coerceIn(0.0, 1.0).toFloat()
+                        if (bytes >= Voice.RATE * 2L * Voice.MAX_MS / 1000) running = false
                     }
-                    it.write(pcm.array(), 0, n * 2)
-                    bytes += n * 2
-                    level = (sqrt(sum / n) / 5000.0).coerceIn(0.0, 1.0).toFloat()
-                    if (bytes >= Voice.RATE * 2L * Voice.MAX_MS / 1000) running = false
+                    it.seek(0)
+                    it.write(Voice.wavHeader(bytes.toInt()))
                 }
-                it.seek(0)
-                it.write(Voice.wavHeader(bytes.toInt()))
+            } catch (_: Exception) {
+                failure = "录音未能保存，请检查存储空间和话筒权限"
+            } finally {
+                running = false
             }
         }
         return true
@@ -90,7 +110,7 @@ class VoiceRecorder(private val dir: File, private val prefix: String = "voice_"
     fun stop(): MessageAudio? {
         val f = finish() ?: return null
         val ms = bytes * 1000 / (Voice.RATE * 2)
-        if (ms < Voice.MIN_MS) {
+        if (failure != null || ms < Voice.MIN_MS) {
             f.delete()
             return null
         }
@@ -105,12 +125,11 @@ class VoiceRecorder(private val dir: File, private val prefix: String = "voice_"
     private fun finish(): File? {
         if (worker == null) return null
         running = false
-        worker?.join(1000)
-        worker = null
-        record?.let {
-            runCatching { it.stop() }
-            it.release()
-        }
+        record?.let { runCatching { it.stop() } }
+        worker?.join(500)
+        record?.release()
+        if (worker?.isAlive == true) failure = "话筒未能正常结束录音，请重录"
+        else worker = null
         record = null
         return file.also { file = null }
     }

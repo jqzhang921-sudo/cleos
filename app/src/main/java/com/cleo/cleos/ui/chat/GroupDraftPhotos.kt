@@ -13,7 +13,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import com.cleo.cleos.data.MessageImage
 import com.cleo.cleos.glass.*
 import com.cleo.cleos.ui.common.appContainer
@@ -29,9 +28,9 @@ internal fun GroupDraftPhotos(pictures: List<MessageImage>, enabled: Boolean,
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 pictures.forEachIndexed { i, p ->
                     Box(Modifier.size(72.dp)) {
-                        AsyncImage(c.images.file(p.file), "已选群图片 ${i + 1}",
+                        ChatPicture(c.images.file(p.file), "已选群图片 ${i + 1}",
                             modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).clickable { onOpen(p.file) },
-                            contentScale = ContentScale.Crop)
+                            edge = 64.dp, contentScale = ContentScale.Crop)
                         GlassIconButton(Icons.Rounded.Close, "移除群图片 ${i + 1}", { onRemove(p.file) },
                             LocalWallpaperBackdrop.current, modifier = Modifier.align(Alignment.TopEnd).size(28.dp), enabled = enabled)
                     }

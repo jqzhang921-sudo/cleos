@@ -125,7 +125,7 @@ internal object GroupWaiting {
  * appear as a normal message.
  */
 @Composable
-internal fun GroupWaitingStrip(rows: List<GroupMessageEntity>, progress: Map<Long, GroupReplyProgress>) {
+internal fun GroupWaitingStrip(rows: List<GroupMessageEntity>, progress: Map<Long, GroupReplyProgress>, showAvatars: Boolean) {
     val palette = LocalGlassPalette.current
     val state = GroupWaiting.split(rows)
     val label = GroupWaiting.label(state, progress)
@@ -136,7 +136,7 @@ internal fun GroupWaitingStrip(rows: List<GroupMessageEntity>, progress: Map<Lon
         contentPadding = PaddingValues(start = 7.dp, end = 13.dp, top = 5.dp, bottom = 5.dp)) {
         Row(Modifier.animateContentSize(spring(dampingRatio = .9f, stiffness = Spring.StiffnessMediumLow)),
             verticalAlignment = Alignment.CenterVertically) {
-            Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
+            if (showAvatars) Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
                 state.lead.take(3).forEach { WaitingAvatar(it, pulsing = state.active.isNotEmpty()) }
             }
             Spacer(Modifier.width(8.dp))
@@ -151,8 +151,9 @@ internal fun GroupWaitingStrip(rows: List<GroupMessageEntity>, progress: Map<Lon
                 Spacer(Modifier.width(10.dp))
                 Text("排队", color = palette.contentSecondary, fontSize = 11.sp)
                 Spacer(Modifier.width(5.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) { state.queued.take(3).forEach { QueuedAvatar(it) } }
-                if (state.queued.size > 3) {
+                if (!showAvatars) Text(state.queued.size.toString(), color = palette.contentSecondary, fontSize = 11.sp)
+                else Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) { state.queued.take(3).forEach { QueuedAvatar(it) } }
+                if (showAvatars && state.queued.size > 3) {
                     Spacer(Modifier.width(4.dp))
                     Text("+${state.queued.size - 3}", color = palette.contentSecondary, fontSize = 11.sp)
                 }

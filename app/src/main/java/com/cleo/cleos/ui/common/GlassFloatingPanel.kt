@@ -66,7 +66,6 @@ internal fun GlassFloatingPanel(
     contentPadding: PaddingValues = PaddingValues(7.dp),
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val card = LocalGlassPalette.current.card
     val density = LocalDensity.current
     val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
     var origin by remember { mutableStateOf(Offset.Zero) }
@@ -112,7 +111,7 @@ internal fun GlassFloatingPanel(
                         .semantics { paneTitle = title }
                         .pointerInput(Unit) { detectTapGestures { } },
                     backdrop = backdrop,
-                    style = card.copy(blur = maxOf(card.blur, 16.dp), tint = card.tint.copy(alpha = maxOf(card.tint.alpha, 0.60f))),
+                    style = LocalGlassPalette.current.floatingPanel,
                     shape = GlassShape.Rounded(24.dp),
                     contentPadding = contentPadding,
                     content = content,

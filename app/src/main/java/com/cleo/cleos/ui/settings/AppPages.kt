@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.settings
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -53,8 +54,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cleo.cleos.CrashLog
 import com.cleo.cleos.R
 import com.cleo.cleos.Releases
+import com.cleo.cleos.ai.QwenCloud
 import com.cleo.cleos.ai.Voice
+import com.cleo.cleos.ai.VoicePreset
 import com.cleo.cleos.data.GlassMode
+import com.cleo.cleos.data.MessageTranslationRules
 import com.cleo.cleos.data.PatRecord
 import com.cleo.cleos.data.Pats
 import com.cleo.cleos.glass.GlassShape
@@ -76,17 +80,69 @@ internal fun ChatPage(vm: SettingsViewModel) {
     Section("你") {
         Field("你的名字", vm.userName, { vm.userName = it })
     }
+    ListCard("TA 的名字") {
+        Field("昵称", vm.aiName, { vm.aiName = it })
+        Field("备注名（选填）", vm.chatRemark, { if (it.codePointCount(0, it.length) <= 32) vm.chatRemark = it })
+        Text("昵称是 TA 的名字。备注只在你这边显示，最多 32 个字，清空后显示昵称。",
+            color = palette.contentSecondary, fontSize = 13.sp)
+    }
+
+    ListCard("输入") {
+        ExplainedSwitch(
+            "回车发送", "在私聊和群聊中按回车发送消息", null,
+            settings.enterToSend, vm::setEnterToSend,
+        )
+    }
+
+    ListCard("对话样式") {
+        ExplainedSwitch(
+            "单边气泡", "保留我的气泡，TA 的文字直接显示",
+            "适用于所有私聊。思考和工具进度以小字显示，点开看详情。灵感和造物铺满回复区，网页作品还可放大。回复下方可复制、朗读或引用。",
+            settings.plainReplies, vm::setPlainReplies,
+        )
+    }
+
+    ListCard("工具调用") {
+        ExplainedSwitch(
+            "限制连续工具调用",
+            if (settings.toolLimitEnabled) "每次回复最多 ${settings.toolRounds} 轮，到上限后尝试用文字收尾"
+            else "由 TA 决定何时结束，可能增加等待时间和 API 费用",
+            "适用于私聊、主动消息、通话和群聊中每位 TA 的单次回复。一次请求里同时调用多个工具算一轮。关闭后仍会在连续重复调用或达到 100 轮时尝试收尾，已有权限与超时限制不变。",
+            settings.toolLimitEnabled, vm::setToolLimitEnabled,
+        )
+        if (settings.toolLimitEnabled) {
+            val presets = mapOf(5 to "节省", 10 to "标准", 20 to "增强")
+            var custom by remember { mutableStateOf(settings.toolRounds !in presets) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                presets.forEach { (rounds, name) ->
+                    Chip("$name $rounds 轮", !custom && settings.toolRounds == rounds) {
+                        custom = false
+                        vm.setToolRounds(rounds)
+                    }
+                }
+                Chip("自定义", custom) { custom = true }
+            }
+            if (custom) {
+                var rounds by remember(settings.toolRounds) { mutableStateOf(settings.toolRounds) }
+                Text("每次最多 $rounds 轮（1～50）", color = palette.content, fontSize = 14.sp)
+                Slider(value = rounds.toFloat(), onValueChange = { rounds = it.roundToInt() },
+                    valueRange = 1f..50f, steps = 48, onValueChangeFinished = { vm.setToolRounds(rounds) })
+            }
+        } else {
+            Text("工具可能连续运行很久。发现 TA 反复操作时，请点停止。", color = palette.contentSecondary, fontSize = 13.sp)
+        }
+    }
 
     Section("TA 记得多少") {
-        Text("每次原样带上最近 ${vm.historySize} 条消息", color = palette.content, fontSize = 14.sp)
+        Text("近期原文保留量 · ${vm.historySize} 条", color = palette.content, fontSize = 14.sp)
         Slider(
             value = vm.historySize.toFloat(),
             onValueChange = { vm.historySize = (it / 10f).roundToInt() * 10 },
-            valueRange = 10f..200f,
-            steps = 18,
+            valueRange = 10f..400f,
+            steps = 38,
         )
-        Text(
-            "更早的，TA 会自己整理成前情提要带着，不会一下子忘掉；在聊天里往上翻，能看到分界的那一行，点开能看、能改。原样带得越多，细节记得越清楚，每次花的 token 也越多。",
+        ExpandableHint(
+            "整理前情提要之前，会多带一批近期原文。更早的消息会用前情提要带上，在聊天分界处可以查看或编辑。原样带得越多，每次请求的输入 token 通常也越多。",
             color = palette.contentSecondary,
             fontSize = 12.sp,
             lineHeight = 17.sp,
@@ -125,11 +181,28 @@ internal fun ChatPage(vm: SettingsViewModel) {
         }
     }
 
+    ListCard("聊天标题") {
+        ExplainedSwitch(
+            "隐藏模型名称", "只在私聊标题里显示 TA 的名字", null,
+            settings.hideChatModelName, vm::setHideChatModelName,
+        )
+    }
+
+    ListCard("消息翻译") {
+        ExplainedSwitch(
+            "自动翻译对方消息",
+            "翻译私聊和群聊的新消息，译文显示在原文下方",
+            "开启后，每条新消息的文字会单独发给对应 TA 配置的模型进行翻译，可能产生接口用量。译文保存在本机。",
+            settings.autoTranslateMessages, vm::setAutoTranslateMessages,
+        )
+        MessageTranslationLanguage(settings.messageTranslationLanguage, vm::setMessageTranslationLanguage)
+    }
+
     ListCard("用量显示") {
         ExplainedSwitch(
             "显示 Token 与缓存用量",
-            "在 TA 的回复下显示用量，点开查看明细",
-            "默认关闭，所有 TA 共用。开启后显示接口返回的 Token、缓存命中和思考用量；没有返回的数据不显示。关闭只隐藏用量行和明细，不影响接口计费，不删除已经记录的用量；重新开启后也能查看旧消息的用量。",
+            "在 TA 的回复下显示用量和费用，点开看明细",
+            "开启后可查看 Token、缓存与思考用量。费用优先显示接口返回的金额，也可以在「模型」里填写每 100 万 Token 的单价来估算。旧消息已记录的用量也可查看。",
             settings.showTokenUsage,
         ) { vm.setShowTokenUsage(it) }
     }
@@ -146,6 +219,12 @@ internal fun ChatPage(vm: SettingsViewModel) {
 
     // Moved here from the home page, where they sat among the TA's things.
     ListCard("头像") {
+        Text("聊天头像形状", color = palette.content)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Chip("圆形", !settings.squareChatAvatars) { vm.setSquareChatAvatars(false) }
+            Chip("方形", settings.squareChatAvatars) { vm.setSquareChatAvatars(true) }
+        }
+        RowDivider(inset = 0.dp)
         ExplainedSwitch("聊天里显示头像", "消息旁边放上各自的头像", null, settings.chatAvatars) { vm.setChatAvatars(it) }
         ExplainedSwitch("默认展开语音文字", "关闭时显示紧凑语音条，长按选择“语音转文字”展开；展开或收起都不影响播放", null, settings.expandVoiceText, vm::setExpandVoiceText)
         if (settings.chatAvatars) {
@@ -167,7 +246,7 @@ internal fun ChatPage(vm: SettingsViewModel) {
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("双击头像拍一下", color = palette.content, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Text(
+                ExpandableHint(
                     "现在拍出来是「$said」。TA 不会为它单独回话，下次你说话时才知道。",
                     color = palette.contentSecondary,
                     fontSize = 12.sp,
@@ -195,13 +274,38 @@ internal fun ChatPage(vm: SettingsViewModel) {
     }
 }
 
+@Composable
+private fun MessageTranslationLanguage(language: String, onSelect: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Chip("翻译语言 · ${MessageTranslationRules.languages.getValue(language)}", selected = false) { open = true }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("自动翻译语言") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    MessageTranslationRules.languages.forEach { (code, name) ->
+                        TextButton(
+                            onClick = { onSelect(code); open = false },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (code == language) "✓ $name" else name)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton({ open = false }) { Text("取消") } },
+        )
+    }
+}
+
 /** The service a voice message is turned into words by, before the TA reads it. */
 @Composable
 internal fun VoiceInputPage(vm: SettingsViewModel) {
     val palette = LocalGlassPalette.current
     val hasVoiceKey by vm.hasVoiceKey.collectAsStateWithLifecycle()
     Section("转文字的服务") {
-        Text(
+        ExpandableHint(
             "在聊天里按住输入框右边的话筒说话，松开就发，往上滑再松开是取消。语音先转成文字再给 TA 看，" +
                 "所以要接一个转文字的服务，和聊天的模型分开选。",
             color = palette.contentSecondary,
@@ -214,7 +318,26 @@ internal fun VoiceInputPage(vm: SettingsViewModel) {
             }
         }
         Field("接口地址", vm.voiceBaseUrl, { vm.voiceBaseUrl = it }, keyboardType = KeyboardType.Uri)
-        Field("模型", vm.voiceModel, { vm.voiceModel = it })
+        if (Voice.usesDeepSeek(vm.voiceBaseUrl)) {
+            ExpandableHint("DeepSeek 会自动识别语种，录音会发到 DeepSeek 转写，按音频时长计费。",
+                color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+        } else {
+            Field("模型", vm.voiceModel, { vm.voiceModel = it })
+            val qwen = QwenCloud.chatBase(vm.voiceBaseUrl)
+            if (qwen != null) {
+                val qwenModels = listOf(
+                    QwenCloud.ASR to "Qwen3 ASR Flash",
+                    QwenCloud.AUDIO_ASR to "Qwen Audio 3.1 ASR",
+                    QwenCloud.EARLIER_AUDIO_ASR to "Qwen Audio 3.0 ASR",
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    qwenModels.filter { (id, _) -> QwenCloud.supportsAsr(qwen, id) }.forEach { (id, label) ->
+                        Chip(label, selected = vm.voiceModel == id) { vm.applyVoicePreset(VoicePreset(label, vm.voiceBaseUrl, id)) }
+                    }
+                }
+                ExpandableHint("填对应地域的千问云 Key。同一个地址可以和聊天共用 Key，录音会发到千问做语音转写。")
+            }
+        }
         SecretKeyField(
             value = vm.voiceKeyInput,
             onValueChange = { vm.voiceKeyInput = it },
@@ -226,7 +349,7 @@ internal fun VoiceInputPage(vm: SettingsViewModel) {
             if (vm.voiceBaseUrl.isNotBlank()) Chip(if (vm.voiceTesting) "正在试…" else "试一下", selected = false) { vm.testVoice() }
         }
         Text(
-            if (hasVoiceKey) "这个地址的 Key 已经有了。" else "Key 跟着地址存：和哪个 TA 聊天用的是同一个地址，就不用再填。模型名以服务商的说明为准。",
+            if (hasVoiceKey) "这个地址的 Key 已经有了。" else "聊天用的也是同一个接口地址，就可以共用 Key。",
             color = palette.contentSecondary,
             fontSize = 12.sp,
             lineHeight = 18.sp,
@@ -244,6 +367,7 @@ internal fun LookPage(vm: SettingsViewModel, onOpenLab: () -> Unit, onOpenBubble
         if (uri != null) vm.setWallpaper(uri)
     }
 
+    LookStudio(vm, settings)
     Section("壁纸") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Chip(if (vm.wallpaperBusy) "正在换…" else "换壁纸", selected = false) {
@@ -253,7 +377,6 @@ internal fun LookPage(vm: SettingsViewModel, onOpenLab: () -> Unit, onOpenBubble
             }
             if (settings.wallpaper != null) Chip("用回默认", selected = false) { vm.resetWallpaper() }
         }
-        vm.wallpaperError?.let { Text(it, color = palette.error, fontSize = 13.sp) }
     }
 
     Section("玻璃") {
@@ -310,7 +433,7 @@ internal fun DataPage(vm: SettingsViewModel) {
     }
 
     Section("备份") {
-        Text(
+        ExpandableHint(
             "把每个 TA、聊天、日记、信、记忆、收藏、待办、专注记录、表情包、图片和语音打包成一个文件。换手机、重装之前先导出一份。API Key 不会导出。未结束的专注会保存为中断记录。",
             color = palette.contentSecondary,
             fontSize = 12.sp,
@@ -335,11 +458,11 @@ internal fun DataPage(vm: SettingsViewModel) {
         Chip("导入 DeepSeek 聊天", selected = false) {
             if (!vm.memoryBusy && !vm.backupBusy && !vm.desktopTransfer.busy) deepSeekPicker.launch(arrayOf("*/*"))
         }
-        Text(
+        ExpandableHint(
             "选一个文件，四样都认：角色卡（PNG 图片卡也认；一张新开一个 TA，文件里几张就开几个，别的东西都归第一个）、" +
-                "世界书（进「设定」，聊天时 TA 自己去查）、记忆库、历史聊天（支持 Operit JSON、Chatbox V3 ZIP 的文字内容，归当前 TA）。也可以只搬记忆：" +
+                "世界书（进「设定」，聊天时 TA 自己去查）、记忆库、历史聊天（支持 Operit JSON、Chatbox V3 ZIP、Polaris ZIP 或单聊 JSON 的文字，归当前 TA）。也可以只搬记忆：" +
                 "JSON、纯文本、Markdown、Word（.docx）都行，一段或一行一件，「名字: 内容」拆成两半。Word 只读取正文和表格文字，普通截图需要先提取文字。" +
-                "记忆同名的并进已有那件，缺的细节补上；一类最多记 10 件，多的放进「设定」；设定里已经有的条目不会重复进来。",
+                "记忆同名的并进已有那件，缺的细节补上；一类最多记 ${com.cleo.cleos.ai.MemoryKinds.PER_KIND} 件，多的放进「设定」；设定里已经有的条目不会重复进来。",
             color = palette.contentSecondary,
             fontSize = 12.sp,
             lineHeight = 18.sp,
@@ -496,7 +619,7 @@ internal fun AboutPage() {
     // For whoever wants to give something back. Only here: nothing in the app ever asks for it.
     var showTip by remember { mutableStateOf(false) }
     Section("请开发者喝杯奶茶") {
-        Text(
+        ExpandableHint(
             "Cleos 是一个人做的，一直免费。觉得好用、想请开发者喝杯奶茶的话，可以用微信扫一下。",
             color = palette.contentSecondary,
             fontSize = 12.sp,
@@ -524,10 +647,10 @@ internal fun AboutPage() {
         }
     }
     Section("工具诊断") {
-        Text("自动在这台手机上保留最近的精简记录，以及首次接口或 MCP 异常。下次偶发时不用连电脑，在这里复制就行；" +
+        ExpandableHint("自动在这台手机上保留最近的精简记录，以及首次接口或 MCP 异常。下次偶发时不用连电脑，在这里复制就行；" +
             "如果没有报错、但 TA 说不能用工具，可以立即标记刚才的问题。",
             color = palette.content, fontSize = 12.sp, lineHeight = 18.sp)
-        Text("记录模型名、工具名、数量和错误类别；不记录 Key、聊天正文、工具参数或原始响应。只占约 192 KB，循环更新，不自动上传，也不进入备份。异常保留到你清除或重新标记。",
+        ExpandableHint("记录模型名、工具名、数量和错误类别；不记录 Key、聊天正文、工具参数或原始响应。只占约 192 KB，循环更新，不自动上传，也不进入备份。异常保留到你清除或重新标记。",
             color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Chip("复制异常记录", selected = false) { copyDiagnostic(true) }
@@ -614,7 +737,7 @@ internal fun AboutPage() {
     }
 
     Section("隐私") {
-        Text(
+        ExpandableHint(
             "聊天、日记和待办都只存在这台手机上。API Key 用系统密钥库加密。",
             color = palette.contentSecondary,
             fontSize = 12.sp,

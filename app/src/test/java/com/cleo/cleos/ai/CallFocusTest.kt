@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CallFocusTest {
+    @Test fun permanentLossNeedsExplicitSuccessfulResumeBeforeTeardown() {
+        val seen = mutableListOf<CallFocusState>()
+        val lease = CallFocusLease { seen += it }
+        assertTrue(lease.take { true })
+        lease.change(CallFocusState.Lost)
+        assertFalse(lease.resume { false })
+        assertTrue(lease.resume { true })
+        assertEquals(listOf(CallFocusState.Lost, CallFocusState.Ready), seen)
+        lease.change(CallFocusState.Lost)
+        lease.give {}
+        assertFalse(lease.resume { true })
+    }
+
     @Test fun deniedOrThrowingFocusDoesNotBecomeReadyFromALateCallback() {
         for (request in listOf<() -> Boolean>({ false }, { throw IllegalStateException("denied") })) {
             val seen = mutableListOf<CallFocusState>()

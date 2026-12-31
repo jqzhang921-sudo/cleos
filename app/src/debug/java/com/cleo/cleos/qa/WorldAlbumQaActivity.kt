@@ -1,9 +1,11 @@
 package com.cleo.cleos.qa
 
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.room.Room
+import com.cleo.cleos.CleosApp
 import com.cleo.cleos.ai.*
 import com.cleo.cleos.data.*
 import com.cleo.cleos.data.db.*
@@ -14,8 +16,10 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Emulator-only isolated Room + synthetic pixels/API interceptor. Never reads the user's album. */
 class WorldAlbumQaActivity : ComponentActivity() {
@@ -26,7 +30,7 @@ class WorldAlbumQaActivity : ComponentActivity() {
         check(Build.HARDWARE in setOf("ranchu", "goldfish") && applicationInfo.flags and 2 != 0)
         scope.launch {
             val result = JSONObject()
-            try { exercise(); result.put("ok", true) }
+            try { exercise(); exerciseChat(); result.put("ok", true) }
             catch (e: Throwable) { result.put("ok", false).put("error", e.stackTraceToString()) }
             File(filesDir, "world-album-qa-result.json").writeText(result.put("checks", JSONArray(checks)).put("externalModelRequests", 0).toString(2))
             withContext(Dispatchers.Main) { finish() }
@@ -130,6 +134,113 @@ class WorldAlbumQaActivity : ComponentActivity() {
         } finally {
             scheduler.stopAll(); library.stopAll(); secrets.setKey(base, null); db.close()
             http.dispatcher.executorService.shutdownNow(); http.connectionPool.evictAll()
+        }
+    }
+
+    private suspend fun exerciseChat() {
+        val c = (application as CleosApp).container
+        val db = Room.inMemoryDatabaseBuilder(applicationContext, AppDatabase::class.java).build()
+        val chatBase = "https://album-chat-qa.invalid/v1"
+        val visionBase = "https://album-vision-qa.invalid/v1"
+        val vision = ChatVisionSettings(true, visionBase, "synthetic-vision")
+        val owner = CompanionEntity(id = 991301, name = "相册聊天测试", createdAt = 1, apiBaseUrl = chatBase, apiModel = "synthetic-chat")
+        val other = owner.copy(id = 991302)
+        val calls = AtomicInteger()
+        val readings = AtomicInteger()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val payload = JSONObject(Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8())
+            val input = payload.getJSONArray("messages")
+            val messages = input.toString()
+            val pictures = (0 until input.length()).flatMap { index ->
+                val parts = input.getJSONObject(index).optJSONArray("content") ?: return@flatMap emptyList()
+                (0 until parts.length()).mapNotNull { parts.getJSONObject(it).optJSONObject("image_url")?.getString("url") }
+            }
+            val delta = JSONObject()
+            var finish = "stop"
+            when (chain.request().url.host) {
+                "album-vision-qa.invalid" -> {
+                    check(readings.getAndIncrement() == 0 && pictures.single().startsWith("data:image/jpeg;base64,") && messages.contains("OWNER_CAPTION"))
+                    delta.put("content", "一张合成蓝色测试图片")
+                }
+                "album-chat-qa.invalid" -> {
+                    check(pictures.isEmpty() && !messages.contains("OTHER_OWNER_CAPTION"))
+                    check(payload.getJSONArray("tools").toString().contains("shared_album"))
+                    val stage = calls.getAndIncrement()
+                    if (stage == 4) {
+                        check(messages.contains("已将一张共享相册照片发到当前聊天"))
+                        delta.put("content", "已经看过，也把照片发到这里了。")
+                    } else {
+                        val args = when (stage) {
+                            0 -> """{"action":"list"}"""
+                            1 -> """{"action":"look","id":2}"""
+                            2 -> """{"action":"look","id":1}"""
+                            3 -> """{"action":"send","id":1}"""
+                            else -> error("Unexpected chat round")
+                        }
+                        if (stage == 1) check(messages.contains("OWNER_CAPTION") && !messages.contains("REVOKED_CAPTION"))
+                        if (stage == 2) check(messages.contains("请用本次相册列表返回的照片编号"))
+                        if (stage == 3) check(messages.contains("一张合成蓝色测试图片"))
+                        val call = JSONObject().put("index", 0).put("id", "qa-chat-album-$stage").put("type", "function")
+                            .put("function", JSONObject().put("name", "shared_album").put("arguments", args))
+                        delta.put("tool_calls", JSONArray().put(call))
+                        finish = "tool_calls"
+                    }
+                }
+                else -> error("QA must not contact live services")
+            }
+            val event = JSONObject().put("choices", JSONArray().put(JSONObject().put("delta", delta).put("finish_reason", finish)))
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("data: $event\n\ndata: [DONE]\n\n".toResponseBody("text/event-stream".toMediaType())).build()
+        }.build()
+        val diagnostics = mutableListOf<String>()
+        val client = ChatClient(http, diagnostic = { diagnostics += it })
+        val album = WorldAlbum(db, c.images, beforeChange = { _, _ -> }, discard = { c.images.delete(listOf(it)) })
+        val recaps = Recaps(db, c.settings, c.secrets, client, scope)
+        val companions = Companions(db, c.settings, c.secrets, c.images)
+        val repository = ChatRepository(db, c.settings, c.secrets, client, c.tools, c.images, companions,
+            recaps, c.mcp, c.transcriber, c.speaker, scope, sharedAlbum = { album }, albumGalleryAllowed = { !it.fromGallery })
+        val files = mutableListOf<String>()
+        try {
+            c.secrets.setKey(chatBase, "SYNTHETIC_ONLY")
+            c.secrets.setKey(visionBase, "SYNTHETIC_ONLY")
+            c.settings.setChatVision(owner.id, owner.createdAt, vision)
+            db.companions().insert(owner)
+            db.companions().insert(other)
+            db.conversations().insert(ConversationEntity(id = owner.id, title = "相册聊天测试", companionId = owner.id, createdAt = 1, updatedAt = 1))
+            val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLUE) }
+            val bytes = ByteArrayOutputStream().use { out ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+                out.toByteArray()
+            }
+            bitmap.recycle()
+            val stored = c.images.import(bytes, "image/png", 960, prefix = "qa-chat-album-")
+            files += stored.file
+            val source = c.images.file(stored.file)
+            val photo = WorldAlbumPhotoEntity(1, owner.id, stored.file, stored.width, stored.height, WorldPictureData.digest(source), "OWNER_CAPTION", 1)
+            db.worldAlbum().add(photo)
+            db.worldAlbum().add(photo.copy(id = 2, companionId = other.id, file = "qa-album-other.jpg", caption = "OTHER_OWNER_CAPTION"))
+            db.worldAlbum().add(photo.copy(id = 3, fromGallery = true, file = "qa-album-revoked.jpg", caption = "REVOKED_CAPTION"))
+            check(repository.send(owner.id, "看看共享相册，然后发一张最近的照片给我"))
+            withTimeout(30_000) {
+                while (repository.busy(owner.id) || db.messages().forFavorite(owner.id).none { it.role == "assistant" }) delay(50)
+            }
+            val rows = db.messages().forFavorite(owner.id)
+            check(calls.get() == 5 && readings.get() == 1 && rows.none { it.error != null }) {
+                "Chat rounds=${calls.get()}, vision rounds=${readings.get()}, rows=${rows.map { listOf(it.role, it.error, it.note, it.content.take(180)) }}, diagnostics=$diagnostics"
+            }
+            val picture = rows.flatMap { MessageImages.decode(it.images) }.single()
+            files += picture.file
+            check(picture.source == "共享相册" && picture.file != stored.file && c.images.file(picture.file).readBytes().contentEquals(source.readBytes()))
+            checks += "private chat lists only its authorized album, reads the selected pixels through configured vision, and sends an independent image copy"
+        } finally {
+            repository.stopAll()
+            c.settings.setChatVision(owner.id, owner.createdAt, ChatVisionSettings())
+            c.secrets.setKey(chatBase, null)
+            c.secrets.setKey(visionBase, null)
+            c.images.delete(files)
+            db.close()
+            http.dispatcher.executorService.shutdownNow()
+            http.connectionPool.evictAll()
         }
     }
 }

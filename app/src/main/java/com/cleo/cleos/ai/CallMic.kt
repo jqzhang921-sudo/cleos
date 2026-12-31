@@ -1,6 +1,7 @@
 package com.cleo.cleos.ai
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
@@ -20,22 +21,23 @@ internal class MicHeard internal constructor(val interval: Long, val heard: Turn
 
 internal sealed interface CallUtterance {
     data class Audio(val event: MicHeard) : CallUtterance
-    data class Text(val words: String) : CallUtterance
+    data class Text(val words: String, val saved: CompletableDeferred<Boolean>? = null) : CallUtterance
 }
 
 /** One input stream per call. Only microphone input needs transcription. */
 internal class CallInput(source: MicSource, keepPauses: Boolean) {
     private val audio = Channel<MicHeard>(if (keepPauses) Channel.UNLIMITED else 1)
-    private val text = Channel<String>(1)
+    private val text = Channel<CallUtterance.Text>(1)
     val mic = CallMic(source) {
         if (keepPauses || it.heard is TurnDetector.Ended) audio.trySend(it)
     }
 
-    fun send(words: String): Boolean = text.trySend(words).isSuccess
+    fun send(words: String, saved: CompletableDeferred<Boolean>? = null): Boolean =
+        text.trySend(CallUtterance.Text(words, saved)).isSuccess
 
     @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun receive(timeoutMs: Long): CallUtterance? = select {
-        text.onReceive { CallUtterance.Text(it) }
+        text.onReceive { it }
         audio.onReceive { CallUtterance.Audio(it) }
         onTimeout(timeoutMs) { null }
     }
@@ -172,6 +174,13 @@ internal enum class CallFocusState { Ready, Paused, Lost }
 /** Ignores callbacks after giving up focus, including a late gain from the previous call. */
 internal class CallFocusLease(private val changed: (CallFocusState) -> Unit) {
     private var active = false
+    private var lost = false
+    @Synchronized fun resume(request: () -> Boolean): Boolean {
+        if (!lost || !take(request)) return false
+        lost = false
+        changed(CallFocusState.Ready)
+        return true
+    }
     @Synchronized fun take(request: () -> Boolean): Boolean {
         if (active) return false
         active = true
@@ -181,11 +190,12 @@ internal class CallFocusLease(private val changed: (CallFocusState) -> Unit) {
     }
     @Synchronized fun change(state: CallFocusState) {
         if (!active) return
-        if (state == CallFocusState.Lost) active = false
+        if (state == CallFocusState.Lost) { active = false; lost = true }
         changed(state)
     }
     @Synchronized fun give(abandon: () -> Unit) {
         active = false
+        lost = false
         runCatching(abandon)
     }
 }

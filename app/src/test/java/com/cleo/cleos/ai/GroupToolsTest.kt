@@ -89,6 +89,61 @@ class GroupToolsTest {
             catch (_: IllegalStateException) { }
         }
     }
+    @Test fun defaultBudgetCountsBatchesAndFinalResponseCannotExecuteTools() = runBlocking {
+        var requests = 0
+        var executed = 0
+        var trace = GroupToolTrace()
+        val answer = GroupToolReply.reply(initial, specs, false, { messages, offered, _ ->
+            requests++
+            val calls = (1..2).map { call.copy(id = "id-$requests-$it", arguments = """{"city":"city-$requests-$it"}""") }
+            if (requests <= 10) {
+                assertEquals(specs, offered)
+                flowOf(ChatEvent.ToolCalls(calls))
+            } else {
+                assertTrue(offered.isEmpty())
+                assertEquals("tool", messages.last().role)
+                assertEquals("id-10-2", messages.last().toolCallId)
+                assertTrue(messages.first().content.contains("工具阶段已结束"))
+                flowOf(ChatEvent.Delta("完成"), ChatEvent.ToolCalls(calls))
+            }
+        }, { executed++; ToolOutcome("ok", "") }, onTrace = { trace = it }) {}
+        assertEquals("完成", answer)
+        assertEquals(11, requests)
+        assertEquals(20, executed)
+        assertTrue(GroupToolRules.validate(GroupToolRules.encode(trace)))
+    }
+
+    @Test fun disabledBudgetLetsModelFinishAndStillBreaksRepeatingCycles() = runBlocking {
+        val settings = AppSettings(toolLimitEnabled = false, toolRounds = 1)
+        var count = 0
+        val reply = GroupToolReply.reply(initial, specs, false, { _, offered, _ ->
+            assertEquals(specs, offered)
+            if (count == 12) flowOf(ChatEvent.Delta("done"))
+            else flowOf(ChatEvent.ToolCalls(listOf(call.copy(id = "c$count", arguments = """{"city":"$count"}"""))))
+        }, { count++; ToolOutcome("ok", "") }, settings = settings) {}
+        assertEquals("done", reply)
+        assertEquals(12, count)
+        val guard = ToolRoundBudget(settings)
+        repeat(6) {
+            assertFalse(guard.finishing)
+            guard.record(listOf(call.copy(id = "new$it", arguments = (it % 2).toString())))
+        }
+        assertTrue(guard.finishing)
+    }
+
+    @Test fun budgetClampsRestoredValuesAndHasEmergencyStop() {
+        for ((settings, limit) in listOf(AppSettings(toolRounds = 0) to 1, AppSettings(toolRounds = 99) to 50,
+                AppSettings(toolLimitEnabled = false) to 100)) {
+            val budget = ToolRoundBudget(settings)
+            repeat(limit) {
+                assertSame(initial, budget.messages(initial))
+                budget.record(listOf(call.copy(arguments = it.toString())))
+            }
+            assertTrue(budget.finishing)
+            assertTrue(budget.specs(specs).isEmpty())
+        }
+    }
+
     @Test fun roundLimitBoundsRequestsAndHugeResultsAreClippedBeforeReturningToModel() = runBlocking {
         var requests = 0
         var executions = 0
@@ -96,7 +151,7 @@ class GroupToolsTest {
             GroupToolReply.reply(initial, specs, false, { messages, _, _ ->
                 if (requests > 0) assertTrue(messages.last().content.length <= GroupToolRules.MAX_RESULT)
                 flowOf(ChatEvent.ToolCalls(listOf(call.copy(id = "c${++requests}"))))
-            }, { executions++; ToolOutcome("x".repeat(20_000), "") }) {}; fail()
+            }, { executions++; ToolOutcome("x".repeat(20_000), "") }, settings = AppSettings(toolRounds = 3)) {}; fail()
         } catch (e: IllegalStateException) { assertTrue(e.message!!.contains("次数上限")) }
         assertEquals(3, executions); assertEquals(4, requests)
     }

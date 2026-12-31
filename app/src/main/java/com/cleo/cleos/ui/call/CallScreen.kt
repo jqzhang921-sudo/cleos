@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cleo.cleos.ai.CallPhase
 import com.cleo.cleos.ai.CallState
 import com.cleo.cleos.data.CallRecords
+import com.cleo.cleos.glass.GlassIconButton
 import com.cleo.cleos.glass.LocalGlassPalette
 import com.cleo.cleos.ui.common.Avatar
 import com.cleo.cleos.ui.common.appContainer
@@ -58,7 +61,7 @@ import kotlinx.coroutines.delay
  * on speaker is looked at.
  */
 @Composable
-fun CallScreen(onMinimizeGroup: () -> Unit) {
+fun CallScreen(onMinimize: () -> Unit, onMinimizeGroup: () -> Unit) {
     val c = appContainer()
     val groupCall by c.groupCalls.state.collectAsStateWithLifecycle()
     if (groupCall != null) { GroupCallScreen(onMinimizeGroup); return }
@@ -97,6 +100,23 @@ fun CallScreen(onMinimizeGroup: () -> Unit) {
     CallPage(
         captions = captions,
         overlay = { wallpaper ->
+            if (!ended && st.needsResume) {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                androidx.compose.material3.Button(
+                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp),
+                    onClick = {
+                        if (!c.calls.resumeAudio()) android.widget.Toast.makeText(
+                            context, "暂时无法恢复，请暂停其他音频再试", android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                ) { androidx.compose.material3.Text("恢复通话声音") }
+            }
+            if (!ended) {
+                GlassIconButton(
+                    Icons.Rounded.KeyboardArrowDown, "收起通话", onMinimize, wallpaper,
+                    modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(top = 8.dp, start = 14.dp),
+                )
+            }
             if (!ended && st.answeredAt != null) {
                 CallTranslationButton(captions, wallpaper,
                     Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 8.dp, end = 14.dp))
@@ -108,7 +128,7 @@ fun CallScreen(onMinimizeGroup: () -> Unit) {
             CallInputActions(
                 backdrop = wallpaper,
                 typing = st.typing,
-                onToggleTyping = if (st.answeredAt != null && !ended) {
+                onToggleTyping = if (st.answeredAt != null && !ended && st.allowsTyping) {
                     { if (st.typing) closeTyping() else c.calls.setTyping(st.session, true) }
                 } else null,
                 interruptLabel = "打断",
@@ -153,7 +173,7 @@ fun CallScreen(onMinimizeGroup: () -> Unit) {
             Text(st.name.ifEmpty { "TA" }, color = palette.content,
                 fontSize = if (compactHeader) 21.sp else 26.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(if (compactHeader) 4.dp else 8.dp))
-            Text(status(st, talked), color = palette.contentSecondary, fontSize = 15.sp,
+            Text(callStatus(st, talked), color = palette.contentSecondary, fontSize = 15.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             st.problem?.let { Text(it, color = palette.error, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
             if (captions.visible) {
@@ -179,12 +199,16 @@ fun CallScreen(onMinimizeGroup: () -> Unit) {
 }
 
 /** How long, and what is happening: 03:12 · 在听. */
-private fun status(st: CallState, talked: Long?): String {
+internal fun callStatus(st: CallState, talked: Long?): String {
+    if (st.phase != CallPhase.Ended && st.needsResume) return "通话声音已暂停"
+    if (st.phase != CallPhase.Ended && st.held) return "等待声音恢复"
     val what = when (st.phase) {
         CallPhase.Ringing -> return "正在呼叫…"
-        CallPhase.Ended -> return if (talked != null) "通话结束 ${CallRecords.clock(talked)}" else "已挂断"
+        CallPhase.Ended -> {
+            val label = if (st.endedByTa) "TA 已挂断" else if (talked != null) "通话结束" else "已挂断"
+            return if (talked == null) label else "$label ${CallRecords.clock(talked)}"
+        }
         CallPhase.Listening -> when {
-            st.held -> "别的应用在出声，先等等"
             st.typing -> "打字模式 · 麦克风已暂停"
             st.muted -> "已静音"
             else -> "在听"

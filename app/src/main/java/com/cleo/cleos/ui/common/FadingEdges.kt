@@ -1,7 +1,7 @@
 package com.cleo.cleos.ui.common
 
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -30,37 +30,21 @@ fun Modifier.fadeUnderTopBar(top: Dp, bottom: Dp = 0.dp, bottomFade: Dp = 48.dp)
  */
 fun Modifier.fadingEdges(top: Dp, bottom: Dp, fade: Dp, bottomFade: Dp = fade): Modifier = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
-        val f = fade.toPx()
-        val bf = bottomFade.toPx()
+    .drawWithCache {
         val t = top.toPx()
         val b = bottom.toPx()
-        if (t > 0f) {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    ((t - f).coerceAtLeast(0f) / t) to Color.Transparent,
-                    1f to Color.Black,
-                    startY = 0f,
-                    endY = t,
-                ),
-                size = Size(size.width, t),
-                blendMode = BlendMode.DstIn,
-            )
-        }
-        if (b > 0f) {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0f to Color.Black,
-                    (bf / b).coerceAtMost(1f) to Color.Transparent,
-                    1f to Color.Transparent,
-                    startY = size.height - b,
-                    endY = size.height,
-                ),
-                topLeft = Offset(0f, size.height - b),
-                size = Size(size.width, b),
-                blendMode = BlendMode.DstIn,
-            )
+        val upper = if (t > 0f) Brush.verticalGradient(
+            0f to Color.Transparent, ((t - fade.toPx()) / t).coerceIn(0f, 1f) to Color.Transparent,
+            1f to Color.Black, startY = 0f, endY = t
+        ) else null
+        val lower = if (b > 0f) Brush.verticalGradient(
+            0f to Color.Black, (bottomFade.toPx() / b).coerceIn(0f, 1f) to Color.Transparent,
+            1f to Color.Transparent, startY = size.height - b, endY = size.height
+        ) else null
+        onDrawWithContent {
+            drawContent()
+            if (upper != null) drawRect(upper, size = Size(size.width, t), blendMode = BlendMode.DstIn)
+            if (lower != null) drawRect(lower, topLeft = Offset(0f, size.height - b),
+                size = Size(size.width, b), blendMode = BlendMode.DstIn)
         }
     }

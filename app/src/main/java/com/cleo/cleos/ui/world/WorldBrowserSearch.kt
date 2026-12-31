@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
@@ -24,7 +25,7 @@ internal fun WorldBrowserSearch(query: String) {
             keyboard?.hide()
             error = runCatching { uri.openUri(target) }.isFailure
         }) { Text("用 Bing 网页搜索") }
-        Text("在浏览器查看结果，无需额外配置。Cleos 只带上这里的检索词，不会自动保存搜索结果或发给 TA。",
+        ExpandableHint("在浏览器查看结果，无需额外配置。Cleos 只带上这里的检索词，不会自动保存搜索结果或发给 TA。",
             color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
         if (error) Text("没有打开浏览器，请确认已安装并启用浏览器后重试。", color = p.error, fontSize = 12.sp, lineHeight = 20.sp)
     }

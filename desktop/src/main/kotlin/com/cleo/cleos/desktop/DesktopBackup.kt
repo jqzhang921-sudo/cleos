@@ -46,6 +46,7 @@ class DesktopBackupArchive(
     private fun portable(data: DesktopData): DesktopData = data.checked().copy(
         companions = data.companions.map { it.copy(endpoint = it.endpoint.copy(allowHttp = false)) },
         transcription=data.transcription.copy(allowHttp=false),
+        savedEndpoints = data.savedEndpoints.map { it.copy(endpoint = it.endpoint.copy(allowHttp = false)) },
     )
     private fun references(data: DesktopData): Set<String> = buildSet {
         data.userAvatar?.let { add(it) }
@@ -53,6 +54,12 @@ class DesktopBackupArchive(
         data.conversations.forEach { chat -> chat.messages.forEach { m ->
             m.speakerAvatar?.let { add(it) }; m.attachments.forEach { add(it.file) }
         };chat.draftImages.forEach {add(it.file)};chat.draftVoice?.let {add(it.file)} }
+        data.desktopDiaries.forEach { entry ->
+            entry.blocks.filter { it.type == "image" && it.file.isNotBlank() }.forEach { add(it.file) }
+        }
+        data.desktopFavorites.forEach { fav ->
+            fav.parts.forEach { part -> part.attachments.forEach { add(it.file) } }
+        }
     }.also { names -> names.forEach { name ->
         check(name.startsWith("media/") && safeMediaName(name.removePrefix("media/")), "资料中的附件路径不安全，请保留原资料检查，未继续备份。")
     } }

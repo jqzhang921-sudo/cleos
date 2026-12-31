@@ -30,6 +30,24 @@ class TodoAgendaTest {
         assertFalse(TodoAgenda.eventOn(timed, day.plusDays(1), zone))
     }
 
+    @Test fun timedItemsFinishAtTheirEndOrAtTheStartForAnInstantEvent() {
+        val start = stamp("2026-11-18T17:00:00Z")
+        val end = stamp("2026-11-18T18:30:00Z")
+        val event = CalEvent(1, "课程", start, end, false)
+        assertEquals(end, TodoAgenda.finishTime(AgendaItem.Event(event), zone))
+        assertEquals(start, TodoAgenda.finishTime(AgendaItem.Event(event.copy(end = start)), zone))
+    }
+
+    @Test fun dateOnlyItemsFinishAtLocalMidnightIncludingAcrossDaylightSaving() {
+        val due = LocalDate.of(2026, 3, 8)
+        val task = TodoEntity(title = "交作业", dueDay = due.toEpochDay(), createdAt = 10L)
+        val event = CalEvent(1, "展览", stamp("2026-03-07T00:00:00Z"), stamp("2026-03-09T00:00:00Z"), true)
+        val localMidnight = stamp("2026-03-09T07:00:00Z")
+        assertEquals(localMidnight, TodoAgenda.finishTime(AgendaItem.Task(task), zone))
+        assertEquals(localMidnight, TodoAgenda.finishTime(AgendaItem.Event(event), zone))
+        assertNull(TodoAgenda.finishTime(AgendaItem.Task(task.copy(dueDay = null)), zone))
+    }
+
     @Test fun calendarDragSettlesAtThreeLevelsInEitherDirection() {
         val travel = AgendaCalendarTravel(month = 192f, schedule = 352f, stretch = 130f, snap = 36f)
         assertEquals(AgendaCalendarLevel.Week, travel.release(AgendaCalendarLevel.Week, 0f, 12f))

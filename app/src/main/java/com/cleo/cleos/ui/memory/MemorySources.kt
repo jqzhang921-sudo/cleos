@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.memory
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -44,7 +45,7 @@ internal fun MemorySources(memory: MemoryEntity, onFound: (MessageEntity) -> Uni
         onDismissRequest = { opened = false }, title = { Text("记忆来源") },
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("关联聊天用于核对；记录时的背景不代表整条记忆逐字出自该消息。修改过的记忆内容会解除原关联。", fontSize = 12.sp)
+                ExpandableHint("关联聊天用于核对；记录时的背景不代表整条记忆逐字出自该消息。修改过的记忆内容会解除原关联。", fontSize = 12.sp)
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 traces.groupBy { it.messageId }.forEach { (id, group) ->
                     val trace = group.first()

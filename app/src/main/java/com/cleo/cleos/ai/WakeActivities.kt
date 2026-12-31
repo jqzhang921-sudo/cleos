@@ -60,8 +60,8 @@ class WakeActivities(private val db: AppDatabase, private val previousExits: () 
             is ChatRepository.WakeResult.Sent -> finish(id, WakeActivityEntity.SENT, "发出了 ${result.messages.size} 条消息，可在聊天里查看", result.messages.size)
             is ChatRepository.WakeResult.Skipped -> {
                 val requested = id?.let { db.wakeActivities().get(it)?.requests ?: 0 } ?: 0
-                finish(id, if (requested > 0) WakeActivityEntity.QUIET else WakeActivityEntity.HELD,
-                    if (requested > 0) "TA 选择保持安静，没有发送消息" else "状态改变，这次机会已取消")
+                finish(id, if (result.quietAction != null) WakeActivityEntity.ACTED else if (requested > 0) WakeActivityEntity.QUIET else WakeActivityEntity.HELD,
+                    if (requested > 0) result.quietAction ?: "TA 选择保持安静，没有发送消息" else "状态改变，这次机会已取消")
             }
             is ChatRepository.WakeResult.Failed -> finish(id, WakeActivityEntity.FAILED, result.why)
             ChatRepository.WakeResult.Busy -> finish(id, WakeActivityEntity.HELD, "正在聊天或处理另一条主动消息，未请求模型")

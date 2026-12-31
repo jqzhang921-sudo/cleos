@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.feed
 
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -10,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -41,7 +44,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -52,9 +58,12 @@ import com.cleo.cleos.data.db.isTopic
 import com.cleo.cleos.glass.*
 import com.cleo.cleos.ui.common.*
 import com.cleo.cleos.ui.chat.PhotoAttribution
+import com.cleo.cleos.ui.home.AvatarCropDialog
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -67,6 +76,7 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
     val palette = LocalGlassPalette.current
     val posts by c.feed.posts.collectAsStateWithLifecycle(emptyList())
     val companions by c.companions.all.collectAsStateWithLifecycle(emptyList())
+    val people = remember(companions) { companions.associateBy { it.id } }
     val current by c.companions.current.collectAsStateWithLifecycle(null)
     val settings by c.settings.settings.collectAsStateWithLifecycle(AppSettings())
     val scope = rememberCoroutineScope()
@@ -92,6 +102,8 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var running by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
+    var avatarUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var avatarBeforePick by rememberSaveable { mutableStateOf<String?>(null) }
     var browsing by rememberSaveable { mutableStateOf(false) }
     var chosenTa by rememberSaveable { mutableStateOf<Long?>(null) }
     var withNews by rememberSaveable { mutableStateOf(false) }
@@ -129,11 +141,37 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
             finally { busy = false }
         }
     }
+    var editingBackground by rememberSaveable { mutableStateOf(false) }
+    var shade by rememberSaveable { mutableIntStateOf(60) }
+    val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked ->
+        if (picked != null) act {
+            val image = c.images.import(picked, prefix = "feed_background_")
+            c.settings.update { it.copy(feedBackground = image.file, feedShade = shade) }
+        }
+    }
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked ->
         if (picked != null) act {
             val image = c.images.import(picked, prefix = "feed_cover_")
             c.settings.update { it.copy(feedCover = image.file) }
         }
+    }
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked ->
+        avatarUri = picked
+    }
+    avatarUri?.let { uri ->
+        AvatarCropDialog(uri, onDismiss = { avatarUri = null }, onCropped = { bitmap ->
+            val previous = avatarBeforePick
+            avatarUri = null
+            act {
+                val file = c.images.save(bitmap, prefix = "avatar-")
+                try {
+                    c.companions.setDefaultUserAvatar(previous, file)
+                } catch (e: Exception) {
+                    withContext(NonCancellable) { c.companions.discardAvatar(file) }
+                    throw e
+                }
+            }
+        })
     }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(FeedPostRules.MAX_PHOTOS)) { picked ->
         if (picked.isNotEmpty()) act {
@@ -158,6 +196,7 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
                         onBrowse = { chosenTa = current?.id; withNews = topics; browsing = true },
                         onEditBio = { bio = settings.feedBio; editingBio = true },
                         onCover = { coverOpen = true },
+                        onBackground = { shade = settings.feedShade; editingBackground = true },
                         onVisitSettings = { visitSettings = true },
                         onSources = { resumeBrowse = false; sourceSettings = true })
                 }
@@ -165,7 +204,19 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
             })
     }) {
         Box(Modifier.fillMaxSize()) {
-        GlassSurface(Modifier.fillMaxSize().padding(top = frostTop), shape = GlassShape.Rounded(0.dp)) {}
+        val background = settings.feedBackground
+        if (background == null) {
+            GlassSurface(Modifier.fillMaxSize().padding(top = frostTop), shape = GlassShape.Rounded(0.dp)) {}
+        } else {
+            // Keep the image stationary as the cover scrolls out, without rescaling on every scroll.
+            val veil = if (palette.dark) Color(0xff14131a) else Color(0xfffcfbfe)
+            Box(Modifier.fillMaxSize().drawWithContent {
+                clipRect(top = frostTop.toPx().coerceAtMost(size.height)) { this@drawWithContent.drawContent() }
+            }.background(veil)) {
+                AsyncImage(c.images.file(background), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Box(Modifier.fillMaxSize().background(veil.copy(alpha = (if (editingBackground) shade else settings.feedShade) / 100f)))
+            }
+        }
         LazyColumn(Modifier.fillMaxSize(), state = listState,
             contentPadding = PaddingValues(bottom = bottom + 24.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)) {
@@ -204,7 +255,11 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
                 }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Avatar(settings.userAvatar, avatarLetter(ownName, "我"), 60.dp)
+                        FeedAvatar(settings.userAvatar, avatarLetter(ownName, "我"), ownName, 60.dp,
+                            Modifier.clickable(enabled = !busy, onClickLabel = "更换默认头像") {
+                                avatarBeforePick = settings.userAvatar
+                                avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            })
                         Text(ownName, color = palette.content, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 6.dp))
                     }
                     if (settings.feedBio.isNotBlank()) Text(settings.feedBio, color = palette.contentSecondary, fontSize = 13.sp,
@@ -233,7 +288,7 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
                 }
             }
             items(visible, key = { it.id }) { post ->
-                val author = companions.firstOrNull { it.id == post.authorId }
+                val author = people[post.authorId]
                 val name = if (post.authorId == 0L) settings.userName.ifBlank { "我" } else author?.name?.ifBlank { "TA" } ?: "TA"
                 val comments = remember(post.comments) { FeedComments.decode(post.comments) }
                 var expanded by remember(post.id) { mutableStateOf(false) }
@@ -243,8 +298,8 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
                     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         // The thread: the line runs from the post's avatar down to the first reply's.
                         Column(Modifier.fillMaxHeight().width(36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Avatar(if (post.authorId == 0L) settings.userAvatar else author?.avatar,
-                                if (post.authorId == 0L) avatarLetter(name, "我") else author?.avatarEmoji ?: avatarLetter(name, "TA"), 36.dp)
+                            FeedAvatar(if (post.authorId == 0L) settings.userAvatar else author?.avatar,
+                                author?.avatarEmoji ?: avatarLetter(name, if (post.authorId == 0L) "我" else "TA"), name, 36.dp)
                             if (shown.isNotEmpty()) Box(Modifier.padding(top = 6.dp).width(1.5.dp).weight(1f)
                                 .clip(RoundedCornerShape(1.dp)).background(palette.content.copy(alpha = .16f)))
                         }
@@ -307,7 +362,7 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
                             val likes = buildList {
                                 if (post.liked) add(settings.userName.ifBlank { "我" })
                                 FeedInteractions.decode(post.interactions).filter { it.liked }.forEach { state ->
-                                    companions.firstOrNull { it.id == state.taId }?.let { add(it.name.ifBlank { "TA" }) }
+                                    people[state.taId]?.let { add(it.name.ifBlank { "TA" }) }
                                 }
                             }
                             // Reserve one line so toggling the user's like never moves the replies.
@@ -319,13 +374,13 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
                         }
                     }
                     shown.forEach { comment ->
+                        val speaker = people[comment.authorId]
                         val who = if (comment.authorId == 0L) settings.userName.ifBlank { "我" }
-                            else companions.firstOrNull { it.id == comment.authorId }?.name ?: "TA"
-                        val speaker = companions.firstOrNull { it.id == comment.authorId }
+                            else speaker?.name?.ifBlank { "TA" } ?: "TA"
                         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(Modifier.width(36.dp), contentAlignment = Alignment.TopCenter) {
-                                Avatar(if (comment.authorId == 0L) settings.userAvatar else speaker?.avatar,
-                                    if (comment.authorId == 0L) avatarLetter(who, "我") else speaker?.avatarEmoji ?: avatarLetter(who, "TA"), 22.dp)
+                                FeedAvatar(if (comment.authorId == 0L) settings.userAvatar else speaker?.avatar,
+                                    speaker?.avatarEmoji ?: avatarLetter(who, if (comment.authorId == 0L) "我" else "TA"), who, 22.dp)
                             }
                             Text(buildAnnotatedString {
                                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(who) }
@@ -333,7 +388,7 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
                                     append(" 回复 ")
                                     withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
                                         append(if (target.authorId == 0L) settings.userName.ifBlank { "我" }
-                                            else companions.firstOrNull { it.id == target.authorId }?.name?.ifBlank { "TA" } ?: "TA")
+                                            else people[target.authorId]?.name?.ifBlank { "TA" } ?: "TA")
                                     }
                                 } }
                                 append("  ")
@@ -363,6 +418,40 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
                 }
             })
     } }
+    if (editingBackground) AlertDialog(
+        onDismissRequest = { editingBackground = false },
+        title = { Text("动态背景") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("只更换封面下方的背景，不影响主页壁纸和顶部封面。")
+                settings.feedBackground?.let { preview ->
+                    val veil = if (palette.dark) Color(0xff14131a) else Color(0xfffcfbfe)
+                    Box(Modifier.fillMaxWidth().height(116.dp).clip(RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
+                        AsyncImage(c.images.file(preview), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        Box(Modifier.fillMaxSize().background(veil.copy(alpha = shade / 100f)))
+                        Text("今天也想分享一点小事", color = palette.content)
+                    }
+                    Text("蒙层浓度  $shade%", style = MaterialTheme.typography.bodySmall)
+                    Slider(value = shade.toFloat(), onValueChange = { shade = it.toInt() }, valueRange = 0f..95f)
+                    TextButton(onClick = {
+                        editingBackground = false
+                        act { c.settings.update { it.copy(feedBackground = null, feedShade = 60) } }
+                    }) { Text("恢复跟随主页") }
+                }
+                OutlinedButton(onClick = {
+                    editingBackground = false
+                    backgroundPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }, modifier = Modifier.fillMaxWidth()) { Text(if (settings.feedBackground == null) "从相册选择" else "换一张图片") }
+            }
+        },
+        dismissButton = { TextButton({ editingBackground = false }) { Text("取消") } },
+        confirmButton = {
+            if (settings.feedBackground != null) TextButton({
+                editingBackground = false
+                act { c.settings.update { it.copy(feedShade = shade) } }
+            }) { Text("保存") }
+        },
+    )
     if (editingBio) Dialog(onDismissRequest = { if (!busy) editingBio = false }) {
         GlassSurface(Modifier.fillMaxWidth(), contentPadding = PaddingValues(20.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -445,12 +534,44 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
             }
         }
     }
-    if (composing || commenting != null) Dialog(onDismissRequest = { if (!busy) { discardPhotos(); composing = false; commenting = null } }) {
+    fun closeEditor() {
+        if (busy) return
+        discardPhotos()
+        composing = false
+        commenting = null
+    }
+    fun submitEditor() {
+        val id = commenting
+        val text = draft
+        act {
+            if (id == null) c.feed.publish(text, topics, photos) else c.feed.comment(id, text, replyTo = replyTo)
+            discardPhotos()
+            composing = false; commenting = null; replyTo = null; draft = ""
+        }
+    }
+    if (composing) {
+        FeedPostComposerSheet(
+            topics = topics,
+            draft = draft,
+            photos = photos,
+            busy = busy,
+            problem = problem,
+            onEdit = { draft = it.take(4000) },
+            onAddPhotos = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onOpenImage = onOpenImage,
+            onRemovePhoto = { photo ->
+                photoDraft = MessageImages.encode(photos.filterNot { it.file == photo.file }).orEmpty()
+                c.appScope.launch { c.images.delete(listOf(photo.file)) }
+            },
+            onDismiss = ::closeEditor,
+            onPublish = ::submitEditor,
+        )
+    } else if (commenting != null) Dialog(onDismissRequest = ::closeEditor) {
         GlassSurface(Modifier.fillMaxWidth(), contentPadding = PaddingValues(20.dp)) {
             Column(Modifier.heightIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(if (composing) { if (topics) "发话题" else "发朋友圈" } else "回复动态", color = palette.content, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                if (!composing && replyTo != null) {
+                Text("回复动态", color = palette.content, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                if (replyTo != null) {
                     val target = posts.firstOrNull { it.id == commenting }?.let { FeedComments.decode(it.comments) }?.firstOrNull { it.id == replyTo }
                     target?.let { comment ->
                         val who = if (comment.authorId == 0L) settings.userName.ifBlank { "我" } else companions.firstOrNull { it.id == comment.authorId }?.name?.ifBlank { "TA" } ?: "TA"
@@ -462,30 +583,11 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
                 }
                 OutlinedTextField(draft, { draft = it.take(4000) }, modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 260.dp), enabled = !busy,
                     placeholder = { Text("分享你的想法…") })
-                if (composing) {
-                    if (photos.isNotEmpty()) FeedPhotos(photos, onOpenImage, compact = true, onRemove = { photo ->
-                        photoDraft = MessageImages.encode(photos.filterNot { it.file == photo.file }).orEmpty()
-                        c.appScope.launch { c.images.delete(listOf(photo.file)) }
-                    })
-                    TextButton({ photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                        enabled = !busy && photos.size < FeedPostRules.MAX_PHOTOS) {
-                        Icon(Icons.Rounded.AddPhotoAlternate, null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("添加照片 · ${photos.size}/9", color = palette.accentContent)
-                    }
-                }
                 problem?.let { Text(it, color = palette.content, fontSize = 12.sp) }
                 }
                 Row(Modifier.align(Alignment.End)) {
-                    TextButton({ discardPhotos(); composing = false; commenting = null }, enabled = !busy) { Text("取消", color = palette.content) }
-                    TextButton({
-                        val id = commenting; val text = draft
-                        act {
-                            if (id == null) c.feed.publish(text, topics, photos) else c.feed.comment(id, text, replyTo = replyTo)
-                            discardPhotos()
-                            composing = false; commenting = null; replyTo = null; draft = ""
-                        }
-                    }, enabled = !busy && (draft.isNotBlank() || (composing && photos.isNotEmpty()))) { Text(if (busy) "处理中…" else "发布", color = palette.accentContent) }
+                    TextButton(::closeEditor, enabled = !busy) { Text("取消", color = palette.content) }
+                    TextButton(::submitEditor, enabled = !busy && draft.isNotBlank()) { Text(if (busy) "处理中…" else "发布", color = palette.accentContent) }
                 }
             }
         }
@@ -504,6 +606,13 @@ fun FeedScreen(onBack: () -> Unit, onOpenImage: (String) -> Unit) {
     } }
 }
 /** 朋友圈 / 话题: two words with a line under the one that is open. */
+@Composable
+private fun FeedAvatar(file: String?, letter: String, name: String, size: Dp, modifier: Modifier = Modifier) {
+    key(file) {
+        Avatar(file, letter, size, modifier.semantics { contentDescription = "${name}的头像" })
+    }
+}
+
 @Composable
 private fun FeedTabs(topics: Boolean, enabled: Boolean, onPick: (Boolean) -> Unit) {
     val palette = LocalGlassPalette.current

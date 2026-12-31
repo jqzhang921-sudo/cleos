@@ -1,6 +1,7 @@
 package com.cleo.cleos.ai
 
 import com.cleo.cleos.data.LoreKeys
+import com.cleo.cleos.data.LoreTrigger
 import com.cleo.cleos.data.db.LoreDao
 import com.cleo.cleos.data.db.LoreEntity
 import kotlinx.serialization.json.JsonObject
@@ -108,7 +109,7 @@ internal object LoreSearch {
 
     /** How much [entry] has to do with those words: a keyword first, the text after it. */
     fun score(entry: LoreEntity, words: List<String>): Int {
-        val keys = LoreKeys.decode(entry.keys).map { it.lowercase() }
+        val keys = (LoreKeys.decode(entry.keys) + LoreTrigger.decode(entry.activation).secondary).map { it.lowercase() }
         val title = entry.title.lowercase()
         val content = entry.content.lowercase()
         var score = 0

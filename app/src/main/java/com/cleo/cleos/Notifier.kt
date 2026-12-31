@@ -120,11 +120,11 @@ class Notifier(private val context: Context, private val images: ImageStore) {
      * What CallService shows while a call is on: who it is with, how long it has gone on once the
      * TA picked up ([since]; null while it rings), and a button that hangs up.
      */
-    fun calling(name: String, since: Long?, hangUp: PendingIntent): android.app.Notification =
+    fun calling(name: String, since: Long?, hangUp: PendingIntent, resume: PendingIntent? = null): android.app.Notification =
         NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(if (since == null) "正在呼叫$name…" else "和${name}通话中")
-            .setContentText("点这里回到电话")
+            .setContentText(if (resume == null) "点这里回到电话" else "通话声音已暂停")
             .setOngoing(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
@@ -145,11 +145,18 @@ class Notifier(private val context: Context, private val images: ImageStore) {
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 ),
             )
+            .apply {
+                if (resume != null) addAction(NotificationCompat.Action.Builder(0, "恢复声音", resume)
+                    .setAuthenticationRequired(true).build())
+            }
             .addAction(0, "挂断", hangUp)
             .build()
 
     /** False when notifications are off for the app, or (Android 13 on) not allowed yet. */
     fun allowed(): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    fun messagesAllowed(): Boolean = allowed() &&
+        context.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CHANNEL_MESSAGES)?.importance != NotificationManager.IMPORTANCE_NONE
 
     /** What ReplyKeeper shows while it keeps the app running. */
     fun working(): android.app.Notification = NotificationCompat.Builder(context, CHANNEL_WORKING)
@@ -174,7 +181,7 @@ class Notifier(private val context: Context, private val images: ImageStore) {
      * carries the earlier messages along rather than dropping them from the shade.
      */
     fun messages(ta: CompanionEntity, conversationId: Long, sent: List<MessageEntity>) {
-        if (sent.isEmpty() || !allowed()) return
+        if (sent.isEmpty() || !messagesAllowed()) return
         val name = ta.name.trim().ifEmpty { "TA" }
         val them = Person.Builder()
             .setName(name)

@@ -47,6 +47,14 @@ class MemoryQaActivity : ComponentActivity() {
             msg(c,"英语SECRET_SENTINEL",note="秘密")
             msg(c,"英语FAILURE_SENTINEL",error="失败")
             val current=msg(c,"数学考试改到下周")
+            val story = db.conversations().insert(ConversationEntity(title="角色扮演",createdAt=at-1,updatedAt=at-1,companionId=owner,roleplay=true))
+            msg(story,"英语 STORY_SENTINEL",date=at-2)
+            msg(foreign,"英语 WRONG_TA_SENTINEL",date=at-2)
+            msg(c,"英语 SAME_WINDOW_SENTINEL",date=at-2)
+            msg(old,"英语 PRIVATE_NOTE_SENTINEL",date=at-2,note="秘密")
+            val recentCrossWindow=db.messages().recallOtherWindows(owner,c,ChatSearch.pattern("英语"),at,16)
+            check(recentCrossWindow.map { it.id } == listOf(first))
+            checks += "automatic cross-window SQL finds other private windows for the same TA only"
             val history=MemoryHistory(db.messages(),db.conversations()) { zone }
             val book=MemoryBook(db.memories(),{at},history)
             suspend fun act(raw:String,conv:Long=c,ta:Long=owner)=book.act(Json.parseToJsonElement(raw).jsonObject,ta,conv)
@@ -108,8 +116,9 @@ class MemoryQaActivity : ComponentActivity() {
             check(old.summary=="旧版考试安排" && old.details=="[\"英语\"]" && old.pinned)
             check(old.provenance=="[]" && old.temporalState=="current" && old.validUntilDay==null && old.validFromDay==null)
             check(migrated.messages().get(1)!!.content=="旧版原消息")
-            check(migrated.openHelper.readableDatabase.version==71)
-            checks += "real Room 69-to-71 migration preserves old pinned memories, exact detail text and original messages without inventing provenance"
+            check(migrated.openHelper.readableDatabase.version >= 82)
+            check(migrated.companions().all().all { !it.proactiveWithoutReply })
+            checks += "real Room migration from 69 preserves pinned memories and messages and keeps the new switch off"
         } finally { migrated.close(); applicationContext.deleteDatabase(name) }
     }
 }

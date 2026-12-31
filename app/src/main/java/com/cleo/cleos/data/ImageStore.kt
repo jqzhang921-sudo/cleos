@@ -5,9 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
+import android.media.MediaMetadataRetriever
 import android.util.Base64
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -18,6 +21,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 data class StoredImage(val file: String, val width: Int, val height: Int)
+
+internal const val CHAT_VIDEO_LIMIT = 100 * 1024 * 1024
 
 internal class PickedImageTooLarge : IllegalArgumentException("图片尺寸过大，请先缩小再选择")
 
@@ -30,9 +35,12 @@ internal class PickedImageTooLarge : IllegalArgumentException("图片尺寸过�
  */
 class ImageStore(context: Context) {
     private val resolver = context.contentResolver
+    internal val cacheDir = context.cacheDir
     val dir: File = File(context.filesDir, "images").apply { mkdirs() }
 
     fun file(name: String): File = File(dir, name)
+
+    internal fun mediaType(uri: Uri): String? = resolver.getType(uri)
 
     /** Header check before a public world picture from a backup can enter the database. */
     fun validWorldPicture(file: File, width: Int, height: Int, sha256: String): Boolean {
@@ -40,6 +48,51 @@ class ImageStore(context: Context) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
         return width in 1..960 && height in 1..960 && bounds.outWidth == width && bounds.outHeight == height && bounds.outMimeType in setOf("image/jpeg", "image/png") && WorldPictureData.digest(file) == sha256
+    }
+
+    fun validWalletCover(file: File): Boolean {
+        if (!file.isFile || file.length() !in 1..8_388_608) return false
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        return bounds.outWidth in 1..SavingsRules.COVER_MAX_EDGE && bounds.outHeight in 1..SavingsRules.COVER_MAX_EDGE &&
+            bounds.outMimeType in setOf("image/jpeg", "image/png")
+    }
+
+    /** Preserve moving chat originals locally. The model still receives a bounded JPEG via dataUrl. */
+    internal suspend fun importChatPicture(uri: Uri, maxEdge: Int, prefix: String): StoredImage = withContext(Dispatchers.IO) {
+        val source = ImageDecoder.createSource(resolver, uri)
+        var width = 0
+        var height = 0
+        val drawable = ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+            width = info.size.width
+            height = info.size.height
+            if (width !in 1..20_000 || height !in 1..20_000 || width.toLong() * height > 40_000_000)
+                throw PickedImageTooLarge()
+            val edge = if (info.isAnimated) 32 else maxEdge
+            val scale = minOf(1f, edge.toFloat() / maxOf(width, height))
+            if (scale < 1f) decoder.setTargetSize((width * scale).roundToInt().coerceAtLeast(1),
+                (height * scale).roundToInt().coerceAtLeast(1))
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+        if (drawable is android.graphics.drawable.BitmapDrawable) {
+            val bitmap = drawable.bitmap
+            return@withContext try { StoredImage(write(bitmap, prefix), bitmap.width, bitmap.height) }
+                finally { bitmap.recycle() }
+        }
+        if (drawable !is android.graphics.drawable.AnimatedImageDrawable) return@withContext import(uri, maxEdge, prefix)
+        val bytes = requireNotNull(resolver.openInputStream(uri)).use { it.readStickerBytes() }
+        require(bytes.size <= MAX_BYTES_STICKER) { "动图请控制在 8 MB 以内" }
+        val ext = requireNotNull(movingExtension(bytes)) { "请选择 GIF 或动态 WebP" }
+        val scale = minOf(1f, maxEdge.toFloat() / maxOf(width, height))
+        val name = prefix + UUID.randomUUID() + "." + ext
+        val target = file(name)
+        try {
+            target.writeBytes(bytes)
+            StoredImage(name, (width * scale).roundToInt().coerceAtLeast(1), (height * scale).roundToInt().coerceAtLeast(1))
+        } catch (e: Exception) {
+            target.delete()
+            throw e
+        }
     }
 
     /**
@@ -52,9 +105,48 @@ class ImageStore(context: Context) {
         try { StoredImage(write(bitmap, prefix), bitmap.width, bitmap.height) } finally { bitmap.recycle() }
     }
 
+    internal suspend fun importChatVideo(uri: Uri): MessageImage = withContext(Dispatchers.IO) {
+        require(resolver.getType(uri) == "video/mp4") { "请选择 MP4 视频" }
+        val name = "chat-video-${UUID.randomUUID()}.mp4"
+        val video = file(name)
+        var preview: String? = null
+        try {
+            val context = currentCoroutineContext()
+            val stream = resolver.openInputStream(uri) ?: throw IllegalArgumentException("读不到这段视频")
+            stream.use { input ->
+                video.outputStream().use { output ->
+                    val chunk = ByteArray(64 * 1024)
+                    var size = 0
+                    while (true) {
+                        context.ensureActive()
+                        val n = input.read(chunk)
+                        if (n < 0) break
+                        size += n
+                        require(size <= CHAT_VIDEO_LIMIT) { "视频太大，请剪短或压缩到 100 MB 以内再发" }
+                        output.write(chunk, 0, n)
+                    }
+                }
+            }
+            MediaMetadataRetriever().use { metadata ->
+                metadata.setDataSource(video.path)
+                val frame = metadata.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480)
+                    ?: throw IllegalArgumentException("这段视频无法读取")
+                try {
+                    preview = write(frame, "chat-video-cover-")
+                    MessageImage(checkNotNull(preview), frame.width, frame.height, videoFile = name, videoBytes = video.length())
+                } finally { frame.recycle() }
+            }
+        } catch (e: Exception) {
+            video.delete()
+            preview?.let { file(it).delete() }
+            throw e
+        }
+    }
+
     /** A bounded inline image from an external service; the decoder checks the real file format. */
-    suspend fun import(bytes: ByteArray, mimeType: String, maxEdge: Int = 1536, prefix: String = "mcp-"): StoredImage = withContext(Dispatchers.IO) {
-        require(bytes.isNotEmpty() && bytes.size <= 2 * 1024 * 1024)
+    suspend fun import(bytes: ByteArray, mimeType: String, maxEdge: Int = 1536, prefix: String = "mcp-",
+        maxBytes: Int = 2 * 1024 * 1024): StoredImage = withContext(Dispatchers.IO) {
+        require(bytes.isNotEmpty() && bytes.size <= maxBytes)
         val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
             require(info.mimeType == mimeType && mimeType in setOf("image/png", "image/jpeg", "image/webp"))
             val w = info.size.width
@@ -116,7 +208,7 @@ class ImageStore(context: Context) {
      * [name] as a data: URL for a model to look at: at most [maxEdge] on the longer side
      * and JPEG, which is plenty for a model and keeps each request small.
      */
-    suspend fun dataUrl(name: String, maxEdge: Int = 1024): String? = withContext(Dispatchers.IO) {
+    suspend fun dataUrl(name: String, maxEdge: Int = if (name.startsWith("chat-pdf-")) 1800 else 1024): String? = withContext(Dispatchers.IO) {
         sendable.get(name)?.let { return@withContext it }
         val bitmap = thumbnail(name, maxEdge) ?: return@withContext null
         val scale = min(1f, maxEdge / max(bitmap.width, bitmap.height).toFloat())
@@ -125,11 +217,17 @@ class ImageStore(context: Context) {
         } else {
             bitmap
         }
-        val bytes = ByteArrayOutputStream().use { out ->
-            sized.compress(Bitmap.CompressFormat.JPEG, 82, out)
-            out.toByteArray()
-        }
-        ("data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)).also { sendable.put(name, it) }
+        jpegDataUrl(sized).also { sendable.put(name, it) }
+    }
+
+    internal suspend fun dataUrl(uri: Uri, maxEdge: Int): String = withContext(Dispatchers.IO) {
+        val bitmap = decode(uri, maxEdge)
+        try { jpegDataUrl(bitmap) } finally { bitmap.recycle() }
+    }
+
+    internal fun jpegDataUrl(bitmap: Bitmap): String = ByteArrayOutputStream().use { out ->
+        check(bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)) { "图片无法编码" }
+        "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 
     /**

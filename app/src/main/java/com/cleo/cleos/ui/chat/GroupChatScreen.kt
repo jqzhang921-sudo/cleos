@@ -1,17 +1,10 @@
 package com.cleo.cleos.ui.chat
 
+import com.cleo.cleos.ai.Voice
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -21,8 +14,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Call
 import android.Manifest
@@ -35,7 +26,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -76,15 +66,18 @@ import kotlinx.coroutines.launch
 fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> Unit) {
     val c = appContainer()
     val palette = LocalGlassPalette.current
+    val motion = systemMotionEnabled()
     val dao = c.db.groups()
     val group by remember(groupId) { dao.observeGroup(groupId) }.collectAsStateWithLifecycle(null)
-    val members by remember(groupId) { dao.observeMembers(groupId) }.collectAsStateWithLifecycle(emptyList())
+    val storedMembers by remember(groupId) { dao.observeMembers(groupId) }.collectAsStateWithLifecycle(emptyList())
     val rows by remember(groupId) { dao.observeMessages(groupId) }.collectAsStateWithLifecycle(emptyList())
     val turns by remember(groupId) { dao.observeTurns(groupId) }.collectAsStateWithLifecycle(emptyList())
     val chatItems = remember(rows, turns) { groupChatItems(rows, turns) }
     val notes by remember(groupId) { dao.observeMemories(groupId) }.collectAsStateWithLifecycle(emptyList())
     val tas by c.companions.all.collectAsStateWithLifecycle(emptyList())
     val settings by c.settings.settings.collectAsStateWithLifecycle(com.cleo.cleos.data.AppSettings())
+    val profiles = remember(tas, settings.chatRemarks, settings.userName) { GroupProfiles(tas, settings) }
+    val members = remember(storedMembers, profiles) { storedMembers.map(profiles::member) }
     val stickers by c.stickers.all.collectAsStateWithLifecycle(emptyList())
     val stickerBook = remember(stickers) { StickerBook(stickers) }
     val working by c.groupChat.working.collectAsStateWithLifecycle()
@@ -157,7 +150,7 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
         try { block() } catch (e: CancellationException) { throw e }
         catch (e: Exception) { problem = e.message ?: "没有完成，请再试一次" }
     } }
-    val playback = rememberGroupPlayback(groupId, generation) { problem = it }
+    val playback = rememberVoicePlayback(groupId to generation) { problem = it }
     fun prepareDeletion(row: GroupMessageEntity, wholeRound: Boolean) {
         val createdAt = group?.createdAt ?: return
         act { deletion = c.groupChat.previewMessageDeletion(groupId, row.id, wholeRound, generation, createdAt) }
@@ -175,7 +168,7 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
     }
     val voiceEnabled = group != null && loaded && !posting && !attaching && draftVoice == null && draftPhotos.isEmpty() && draft.isBlank()
     val recording = rememberGroupRecording(groupId, generation, voiceEnabled,
-        settings.voiceBaseUrl.isNotBlank() && settings.voiceModel.isNotBlank(), playback.stop,
+        Voice.ready(settings), playback::stop,
         onClip = { clip -> c.appScope.launch {
             try { c.groupChat.stageVoice(groupId, clip, generation) }
             catch (e: CancellationException) { throw e }
@@ -197,6 +190,13 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
         onDispose {
             val edit = latestVoiceEdit
             if (edit.first != null && edit.third) c.appScope.launch { c.groupChat.editVoice(groupId, requireNotNull(edit.first), edit.second, epoch) }
+        }
+    }
+    val camera = rememberChatCamera(group?.let { "$groupId:${it.createdAt}:$generation" }, { problem = it }) { uri, cleanup ->
+        act {
+            attaching = true
+            try { c.groupChat.attachImages(groupId, listOf(uri), generation) }
+            finally { attaching = false; cleanup() }
         }
     }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(GroupUploadRules.MAX_IMAGES)) { uris ->
@@ -252,7 +252,9 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
             }, onDeleteSingle = { prepareDeletion(row, false) }, onDeleteRound = { prepareDeletion(row, true) },
             onTranslate = translation?.let { { it.open.value = true } }, voiceTextAction = voiceTextAction)
     }
+    CompositionLocalProvider(com.cleo.cleos.ui.common.LocalSquareChatAvatars provides settings.squareChatAvatars) {
     GlassPage(overlay = { page ->
+        if (trayOpen) TrayDismissArea { trayOpen = false }
         GlassTopBar(group?.title ?: "群聊", page, subtitle = "${participating.size} 位 TA · 一起聊天",
             leading = { GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, page) },
             trailing = { Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -293,6 +295,7 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
                 else -> ChatComposerAction.Send
             }
             ChatComposer(page, chatType, draft, { draft = it.take(GroupChatRules.MAX_TEXT) }, inputFocus, action,
+                enterToSend = settings.enterToSend,
                 onAction = {
                     if (busy) act { c.groupChat.stop(groupId) }
                     else if (canSend) act {
@@ -304,12 +307,16 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
                         } finally { posting = false }
                     }
                 },
-                leadingIcon = if (trayOpen) Icons.Rounded.Close else Icons.Rounded.Add,
                 leadingLabel = if (trayOpen) "收起更多操作" else "更多操作：点名、发图片", leadingExpanded = trayOpen,
-                onLeading = { trayOpen = !trayOpen; drawerOpen = false },
+                leadingEnabled = !recording.recording,
+                onLeading = {
+                    trayOpen = !trayOpen
+                    drawerOpen = false
+                    if (trayOpen) { keyboard?.hide(); focusManager.clearFocus() }
+                },
                 fieldLabel = "群聊消息", fieldEnabled = !recording.recording && draftVoice == null,
                 placeholder = if (draftVoice != null) "待发送…" else "说点什么…",
-                onFieldFocus = { drawerOpen = false },
+                onFieldFocus = { drawerOpen = false; trayOpen = false },
                 drawerOpen = drawerOpen, drawerEnabled = loaded && !posting && !recording.recording && !attaching,
                 drawerLabel = if (drawerOpen) "收起群聊表情包" else "群聊表情包",
                 onDrawer = {
@@ -338,26 +345,24 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
             }
         }
 
-        AnimatedVisibility(trayOpen, Modifier.align(Alignment.BottomStart).navigationBarsPadding().imePadding()
+        GroupComposerTray(trayOpen, page, Modifier.align(Alignment.BottomStart).navigationBarsPadding().imePadding()
             .padding(start = 14.dp, bottom = 8.dp + bottom + 7.dp),
-            enter = fadeIn(tween(120)) + scaleIn(spring(dampingRatio = .82f, stiffness = Spring.StiffnessMediumLow),
-                initialScale = .9f, transformOrigin = TransformOrigin(0f, 1f)),
-            exit = fadeOut(tween(100)) + scaleOut(tween(120), targetScale = .94f, transformOrigin = TransformOrigin(0f, 1f))) {
-            GroupComposerTray(page, mentions.size, draftPhotos.size, GroupUploadRules.MAX_IMAGES, photoEnabled = loaded && !posting &&
+            mentions.size, draftPhotos.size, GroupUploadRules.MAX_IMAGES, photoEnabled = loaded && !posting &&
                 !attaching && !recording.recording && draftVoice == null && draftPhotos.size < GroupUploadRules.MAX_IMAGES,
-                onMention = { trayOpen = false; picking = true },
-                onPhoto = {
-                    trayOpen = false
-                    pickerGroup = groupId; pickerEpoch = generation
-                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                })
-        }
+            onMention = { trayOpen = false; picking = true },
+            onCamera = { trayOpen = false; camera() },
+            onPhoto = {
+                trayOpen = false
+                pickerGroup = groupId; pickerEpoch = generation
+                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            })
     }) {
         if (group == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("正在读取群聊，或这个群已被删除", color = palette.contentSecondary)
-        } else CompositionLocalProvider(LocalBubblePadding provides (settings.bubblePaddingX to settings.bubblePaddingY),
-            LocalBubbleDecoration provides settings.bubbleDecoration, LocalMessageSpacing provides settings.messageSpacing,
-            LocalStickers provides stickerBook, LocalChatType provides chatType) {
+        } else CompositionLocalProvider(
+            LocalBubblePadding provides (settings.bubblePaddingX to settings.bubblePaddingY),
+            LocalBubbleDecoration provides settings.bubbleDecoration,
+            LocalStickers provides stickerBook, LocalStickerSize provides settings.stickerSizeDp, LocalChatType provides chatType) {
             LazyColumn(Modifier.fillMaxSize().imePadding(), state = list, reverseLayout = true,
                 // composerHeight excludes its outer padding; keep expanded voice text above the glass.
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = top + 12.dp, bottom = bottom + 36.dp),
@@ -369,19 +374,26 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
                 }
                 itemsIndexed(newestFirst, key = { _, entry -> "$groupId:$generation:${entry.key}" }) { index, entry ->
                     if (entry is GroupListEntry.Waiting) {
-                        Box(Modifier.fillMaxWidth()) { GroupWaitingStrip(entry.rows, progress) }
+                        Box(Modifier.fillMaxWidth()) { GroupWaitingStrip(entry.rows.map(profiles::message), progress, settings.chatAvatars) }
                         return@itemsIndexed
                     }
                     val item = (entry as GroupListEntry.Chat).item
                     if (item is GroupChatItem.CallRound) {
-                        GroupCallCard(item, generation, settings.userAvatar,
+                        GroupCallCard(item.copy(anchor = profiles.message(item.anchor), replies = item.replies.map(profiles::message)),
+                            generation, settings.userAvatar, settings.chatAvatars,
                             onExpanded = { scope.launch { list.animateScrollToItem(index) } },
                             messageMenu = { row, expanded, dismiss -> messageMenu(row, expanded, null, null, dismiss) })
                         return@itemsIndexed
                     }
-                    val row = (item as GroupChatItem.Message).message
+                    val row = profiles.message((item as GroupChatItem.Message).message)
+                    val newer = (newestFirst.getOrNull(index - 1) as? GroupListEntry.Chat)?.item as? GroupChatItem.Message
+                    val showFace = showGroupFace(row, newer?.message, settings.avatarEachMessage)
                     var menuOpen by rememberSaveable(row.id) { mutableStateOf(false) }
                     val mine = row.role == "user"
+                    val plain = !mine && settings.plainReplies
+                    val taId = row.speakerId ?: 0L
+                    val taTheme = settings.taBubbleThemes[taId.toString()] ?: "glass"
+                    val backgrounds = settings.bubbleBackgrounds
                     val translation = rememberTranslationUi(com.cleo.cleos.data.TranslationKey(true, row.id),
                         com.cleo.cleos.data.MessageTranslationRules.stamp(row))
                     val text = live[row.id] ?: row.content
@@ -390,18 +402,26 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
                     val speech = remember(row.audio, groupId, row.speakerId) { GroupSpeechRules.clip(row) }
                     val written = speech?.let { GroupSpeechRules.remaining(text, it.text) } ?: text
                     val waiting = GroupWaiting.stageText(progress[row.id]?.stage)
-                    val ahead = rows.firstOrNull { it.status == "running" && it.turnId == row.turnId }?.speakerName
+                    val ahead = rows.firstOrNull { it.status == "running" && it.turnId == row.turnId }?.let(profiles::message)?.speakerName
                     val alignment = if (mine) Alignment.End else Alignment.Start
                     Row(
-                        Modifier.fillMaxWidth(),
+                        Modifier.messageArrival(row.id, row.createdAt, motion, mine).fillMaxWidth(),
                         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
                         verticalAlignment = Alignment.Top,
                     ) {
-                        if (!mine) {
-                            Avatar(row.speakerAvatar, row.speakerEmoji ?: avatarLetter(row.speakerName, "TA"), AvatarSize)
+                        if (!mine && settings.chatAvatars) {
+                            if (!showFace) Spacer(Modifier.width(AvatarSize))
+                            else Avatar(row.speakerAvatar, row.speakerEmoji ?: avatarLetter(row.speakerName, "TA"), AvatarSize)
                             Spacer(Modifier.width(AvatarGap))
                         }
-                        Box(Modifier.weight(1f, fill = false).widthIn(max = bubbleWidth)) {
+                        CompositionLocalProvider(
+                            LocalBubbleThemes provides (settings.myBubbleTheme to taTheme),
+                            LocalBubbleBackgrounds provides (
+                                backgrounds[com.cleo.cleos.data.BubbleBackground.key(true, taId, settings.myBubbleTheme)] to
+                                    backgrounds[com.cleo.cleos.data.BubbleBackground.key(false, taId, taTheme)]
+                            ),
+                        ) {
+                        Box(Modifier.weight(1f, fill = false).then(if (plain) Modifier else Modifier.widthIn(max = bubbleWidth))) {
                             Column(horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Column(horizontalAlignment = alignment) {
                                     Text(
@@ -422,8 +442,9 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
                                     }
                                 }
                                 val photos = remember(row.images) { MessageImages.decode(row.images) }
-                                if (audio != null) VoiceBubble(audio, mine, playback.file == audio.file, speech?.text ?: row.content, false, voiceExpanded,
-                                    onClick = { playback.play(audio.file) }, onLongClick = { menuOpen = true })
+                                if (audio != null) VoiceBubble(audio, mine, playback, speech?.text ?: row.content, false, voiceExpanded,
+                                    onClick = { playback.toggle(audio.file) }, onSeek = { playback.seek(audio.file, it) },
+                                    onLongClick = { menuOpen = true })
                                 if ((audio == null || !mine) && (written.isNotBlank() || audio == null && (photos.isEmpty() || row.status in setOf("pending", "running")))) {
                                     val body = written.ifEmpty { when (row.status) {
                                         "pending" -> ahead?.let { "等${it}接话后轮到我…" } ?: "等会儿接话…"
@@ -437,9 +458,7 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
                                     pieces.forEach { piece -> when (piece) {
                                         is StickerText.Piece.Sticker -> StickerView(piece.sticker) { menuOpen = true }
                                         is StickerText.Piece.Unavailable -> UnavailableSticker(piece.name) { menuOpen = true }
-                                        is StickerText.Piece.Words -> ChatBubbleSurface(mine = mine,
-                                            theme = if (mine) settings.myBubbleTheme else settings.taBubbleThemes[row.speakerId.toString()] ?: "glass",
-                                            background = settings.bubbleBackgrounds[if (mine) settings.myBubbleTheme else settings.taBubbleThemes[row.speakerId.toString()] ?: "glass"],
+                                        is StickerText.Piece.Words -> ReplySurface(plain = plain, mine = mine,
                                             modifier = Modifier.combinedClickable(onClick = {}, onLongClick = { menuOpen = true })) { ink ->
                                             MessageText(piece.text, ink, chatType.body, narration = !mine, render = row.status != "running")
                                         }
@@ -452,7 +471,7 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
                                     Text("工具记录 · ${toolTrace.records.size}", color = palette.accentContent, fontSize = 12.sp)
                                 }
                                 if (toolTrace.notice.isNotEmpty()) Text(toolTrace.notice, color = palette.contentSecondary, fontSize = 12.sp)
-                                row.error?.let { Text(it, color = palette.error, fontSize = 12.sp) }
+                                row.error?.let { ChatErrorLabel(it) }
                                 MessageTranslation(translation)
                                 if (!busy && row.speakerId in availableMembers && GroupChatRules.retryable(row) && row.turnId == latestReplyTurn && row.id > latestUserId) {
                                     TextButton({ act { c.groupChat.retry(row.id) } }) { Text("请${row.speakerName}再试一次", color = palette.accentContent, fontSize = 12.sp) }
@@ -461,9 +480,11 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
                             messageMenu(row, menuOpen, translation,
                                 if (audio == null) null else MessageMenuAction(if (voiceExpanded) "收起文字" else "语音转文字") { voiceExpanded = !voiceExpanded }) { menuOpen = false }
                         }
+                        }
                         if (mine && settings.chatAvatars) {
                             Spacer(Modifier.width(AvatarGap))
-                            Avatar(settings.userAvatar, avatarLetter(settings.userName, "我"), AvatarSize)
+                            if (!showFace) Spacer(Modifier.width(AvatarSize))
+                            else Avatar(settings.userAvatar, avatarLetter(settings.userName, "我"), AvatarSize)
                         }
                     }
                 }
@@ -497,7 +518,7 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
                     } })
             }
         }
-        if (editingMembers) EditGroupMembersDialog(saved, members, tas, savingMembers || busy, problem,
+        if (editingMembers) EditGroupMembersDialog(saved, members, profiles.choices, savingMembers || busy, problem,
             onDismiss = { if (!savingMembers) { editingMembers = false; problem = null } },
             onSave = { value -> act {
                 savingMembers = true
@@ -520,15 +541,15 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
             } finally { deletingMessage = false }
         } }) }
     toolMessageId?.let { id -> rows.firstOrNull { it.id == id }?.let { row ->
-        GroupToolsDialog(row, { toolMessageId = null })
+        GroupToolsDialog(profiles.message(row), { toolMessageId = null })
     } }
-    if (memoriesOpen && !memoryEditor && deletingMemoryId == null) GroupMemoriesDialog(notes, rows.associateBy { it.id }, busy,
+    if (memoriesOpen && !memoryEditor && deletingMemoryId == null) GroupMemoriesDialog(notes, rows.associateBy({ it.id }, profiles::message), busy,
         problem, memorySearch, { memorySearch = it }, { memoriesOpen = false; problem = null },
         onNew = { problem = null; editingMemoryId = null; memorySourceId = null; memoryEditor = true },
         onEdit = { note -> problem = null; editingMemoryId = note.id; memorySourceId = note.sourceMessageId; memoryEditor = true },
         onDelete = { note -> problem = null; deletingMemoryId = note.id },
         onSource = { row -> selectedText = "${row.speakerName.ifBlank { if (row.role == "user") "我" else "TA" }}的原消息\n\n${row.content}" })
-    if (memoryEditor) EditGroupMemoryDialog(notes.firstOrNull { it.id == editingMemoryId }, rows.firstOrNull { it.id == memorySourceId },
+    if (memoryEditor) EditGroupMemoryDialog(notes.firstOrNull { it.id == editingMemoryId }, rows.firstOrNull { it.id == memorySourceId }?.let(profiles::message),
         savingMemory || busy, problem,
         onDismiss = { if (!savingMemory) { memoryEditor = false; problem = null } },
         onSave = { title, content -> act {
@@ -547,7 +568,7 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
                 finally { savingMemory = false }
             } })
     } }
-    selectedText?.let { SelectMessageTextDialog(it, chatType.body) { selectedText = null } }
+    selectedText?.let { SelectMessageTextSheet(it, chatType.body) { selectedText = null } }
     if (callPicker) GroupCallDialog(participating.filter { it.companionId in availableMembers },
         onDismiss = { callPicker = false }, onStart = { ids ->
             callPicker = false
@@ -555,4 +576,5 @@ fun GroupChatScreen(groupId: Long, onBack: () -> Unit, onOpenImage: (String) -> 
                 callIds = ids; callCreatedAt = group?.createdAt ?: 0L; callPermission.launch(Manifest.permission.RECORD_AUDIO)
             } else beginCall(ids, group?.createdAt ?: 0L)
         })
+    }
 }

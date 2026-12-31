@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.chat
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
@@ -67,6 +68,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import androidx.compose.material3.Slider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import com.cleo.cleos.data.MessageReaction
 import com.cleo.cleos.data.MessageReactions
 import com.cleo.cleos.data.StickerBook
@@ -87,7 +91,7 @@ import kotlin.math.roundToInt
 val LocalStickers = compositionLocalOf { StickerBook.EMPTY }
 
 /** A sticker in the chat, on its longer side: about what chat apps show. */
-private val StickerEdge = 120.dp
+internal val LocalStickerSize = compositionLocalOf { 120 }
 
 /** A cell of the drawer, and the picture in it. */
 private val CellPicture = 56.dp
@@ -98,9 +102,9 @@ private val DrawerHeight = 250.dp
 /** Times a moving sticker plays through before it rests; a tap plays it again. */
 private const val PLAYS = 3
 
-private fun sizeOf(s: StickerEntity): Pair<Dp, Dp> {
+private fun sizeOf(s: StickerEntity, edge: Dp): Pair<Dp, Dp> {
     val ratio = (s.width.toFloat() / s.height.coerceAtLeast(1)).coerceIn(0.5f, 2f)
-    return if (ratio >= 1f) StickerEdge to StickerEdge / ratio else StickerEdge * ratio to StickerEdge
+    return if (ratio >= 1f) edge to edge / ratio else edge * ratio to edge
 }
 
 /**
@@ -111,7 +115,7 @@ private fun sizeOf(s: StickerEntity): Pair<Dp, Dp> {
 @Composable
 fun StickerView(sticker: StickerEntity, onLongClick: () -> Unit) {
     val c = appContainer()
-    val (w, h) = sizeOf(sticker)
+    val (w, h) = sizeOf(sticker, LocalStickerSize.current.dp)
     val file = c.images.file(sticker.file)
     var failed by remember(file) { mutableStateOf(false) }
     if (failed || !file.isFile) {
@@ -147,6 +151,31 @@ internal fun UnavailableSticker(name: String, onLongClick: () -> Unit) {
 @Composable
 private fun MovingSticker(file: File, name: String, w: Dp, h: Dp, onLongClick: () -> Unit) {
     val edge = with(LocalDensity.current) { maxOf(w, h).roundToPx() }
+    val painter = movingPainter(file, edge)
+    if (painter == null) {
+        AsyncImage(file, name, Modifier.size(w, h).combinedClickable(onClick = {}, onLongClick = onLongClick))
+        return
+    }
+    Image(
+        painter = painter,
+        contentDescription = "表情包：$name",
+        contentScale = ContentScale.Fit,
+        modifier = Modifier.size(w, h).clip(RoundedCornerShape(12.dp))
+            .combinedClickable(interactionSource = null, indication = null, onClick = painter::play, onLongClick = onLongClick),
+    )
+}
+
+@Composable
+internal fun ChatPicture(model: File, contentDescription: String?, modifier: Modifier, contentScale: ContentScale,
+                         edge: Dp = 240.dp, plays: Int = PLAYS) {
+    val painter = if (model.extension in setOf("gif", "webp"))
+        movingPainter(model, with(LocalDensity.current) { edge.roundToPx() }, plays) else null
+    if (painter == null) AsyncImage(model, contentDescription, modifier, contentScale = contentScale)
+    else Image(painter, contentDescription, modifier, contentScale = contentScale)
+}
+
+@Composable
+private fun movingPainter(file: File, edge: Int, plays: Int = PLAYS): MovingPainter? = androidx.compose.runtime.key(file, edge) {
     val decoded by produceState<Result<AnimatedImageDrawable>?>(null, file, edge) {
         value = withContext(Dispatchers.IO) {
             runCatching {
@@ -162,21 +191,7 @@ private fun MovingSticker(file: File, name: String, w: Dp, h: Dp, onLongClick: (
             }
         }
     }
-    val d = decoded?.getOrNull()
-    if (d == null) {
-        if (decoded?.isFailure == true) UnavailableSticker(name, onLongClick) else Box(Modifier.size(w, h))
-        return
-    }
-    val painter = remember(d) { MovingPainter(d) }
-    Image(
-        painter = painter,
-        contentDescription = "表情包：$name",
-        contentScale = ContentScale.Fit,
-        modifier = Modifier
-            .size(w, h)
-            .clip(RoundedCornerShape(12.dp))
-            .combinedClickable(interactionSource = null, indication = null, onClick = painter::play, onLongClick = onLongClick),
-    )
+    decoded?.getOrNull()?.let { remember(it, plays) { MovingPainter(it, plays) } }
 }
 
 /**
@@ -184,7 +199,7 @@ private fun MovingSticker(file: File, name: String, w: Dp, h: Dp, onLongClick: (
  * anything that keeps moving under the glass has the whole screen drawn again every frame, the
  * way the record on the listening bar did until it stopped turning between lines.
  */
-private class MovingPainter(private val drawable: AnimatedImageDrawable) : Painter(), RememberObserver {
+private class MovingPainter(private val drawable: AnimatedImageDrawable, private val plays: Int) : Painter(), RememberObserver {
     private var frame by mutableIntStateOf(0)
     private val main = Handler(Looper.getMainLooper())
     private val callback = object : Drawable.Callback {
@@ -214,7 +229,7 @@ private class MovingPainter(private val drawable: AnimatedImageDrawable) : Paint
 
     fun play() {
         drawable.stop()
-        drawable.repeatCount = PLAYS - 1
+        drawable.repeatCount = plays - 1
         drawable.start()
     }
 
@@ -286,6 +301,9 @@ fun StickerDrawer(
     enabled: Boolean = true,
 ) {
     val palette = LocalGlassPalette.current
+    val c = appContainer()
+    val settings by c.settings.settings.collectAsStateWithLifecycle(com.cleo.cleos.data.AppSettings())
+    var size by remember(settings.stickerSizeDp) { mutableIntStateOf(settings.stickerSizeDp) }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(CellPicture + 12.dp),
         modifier = Modifier
@@ -296,6 +314,18 @@ fun StickerDrawer(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        item(key = "size", span = { GridItemSpan(maxLineSpan) }) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("聊天表情大小", color = palette.content, fontSize = 13.sp)
+                Slider(value = size.toFloat(), valueRange = 48f..160f, steps = 27,
+                    onValueChange = { size = it.roundToInt() },
+                    onValueChangeFinished = {
+                        val selected = size
+                        c.appScope.launch { c.settings.update { it.copy(stickerSizeDp = selected) } }
+                    }, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+                Text("${size}dp", color = palette.contentSecondary, fontSize = 12.sp)
+            }
+        }
         item(key = "add") {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
@@ -314,7 +344,7 @@ fun StickerDrawer(
         items(stickers, key = { it.id }) { s -> StickerCell(s, onSend, onRename, onDelete, enabled) }
         if (stickers.isEmpty()) {
             item(key = "hint", span = { GridItemSpan(maxLineSpan) }) {
-                Text(
+                ExpandableHint(
                     "从相册加几张表情包，起个名字。TA 看不到图，是按名字认的，也会从这里挑着发给你（设置里「发表情包」开着的话）。",
                     color = palette.contentSecondary,
                     fontSize = 13.sp,
@@ -340,8 +370,8 @@ private fun StickerCell(
     var menu by remember { mutableStateOf(false) }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box {
-            // The first frame only, for one that moves: a drawer of them all moving would keep the screen drawing.
-            AsyncImage(
+            // One cycle per visible cell keeps a drawer of animations from running indefinitely.
+            ChatPicture(edge = CellPicture, plays = 1,
                 model = c.images.file(sticker.file),
                 contentDescription = sticker.name,
                 contentScale = ContentScale.Fit,
@@ -399,13 +429,13 @@ fun StickerDialog(draft: StickerDraft, problem: String?, onSave: (String, String
             // buttons end up under the keyboard on a phone.
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AsyncImage(
+                    ChatPicture(edge = 64.dp,
                         model = file,
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.size(64.dp),
                     )
-                    Text(
+                    ExpandableHint(
                         "TA 看不到图，是按名字和说明认的：名字起得像在说这张图，比如「兔子晕倒」。",
                         fontSize = 13.sp,
                         lineHeight = 19.sp,

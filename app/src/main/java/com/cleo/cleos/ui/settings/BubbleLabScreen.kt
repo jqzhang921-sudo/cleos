@@ -21,6 +21,7 @@ import com.cleo.cleos.glass.LocalGlassPalette
 import com.cleo.cleos.ui.chat.BubbleThemes
 import com.cleo.cleos.ui.chat.ChatBubbleSurface
 import com.cleo.cleos.ui.chat.ChatType
+import com.cleo.cleos.ui.chat.textBubbleMinHeight
 import com.cleo.cleos.ui.common.GlassPage
 import com.cleo.cleos.ui.common.GlassTopBar
 import com.cleo.cleos.ui.common.TopBarHeight
@@ -53,6 +54,7 @@ fun BubbleLabScreen(onBack: () -> Unit) {
     var background by remember(backgroundKey, savedBackground) { mutableStateOf(savedBackground) }
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val minTextHeight = if (settings.chatAvatars) textBubbleMinHeight(y.roundToInt()) else 0.dp
     GlassPage(overlay = { backdrop ->
         GlassTopBar(title = "气泡实验室", subtitle = "调整时看着效果 · 松手保存", backdrop = backdrop,
             leading = { GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, backdrop) })
@@ -78,7 +80,7 @@ fun BubbleLabScreen(onBack: () -> Unit) {
                     Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
                         verticalArrangement = Arrangement.spacedBy(com.cleo.cleos.data.BubbleSpacing.normalized(gap).dp)) {
                     ChatBubbleSurface(Modifier.widthIn(max = 280.dp), mine, chosen, x.roundToInt(), y.roundToInt(), decor, background,
-                        messageSpacing = gap,
+                        minBodyHeight = if (sample == "voice") 0.dp else minTextHeight,
                         selectedComponent = selectedComponent,
                         onBodyWidth = { bodyWidth = it },
                         onComponentSelect = { selectedComponent = it; decorationDetails = true },
@@ -100,12 +102,17 @@ fun BubbleLabScreen(onBack: () -> Unit) {
                             decor = (if (face) decor.copy(faceCorner = anchor.first, faceOffsetX = anchor.second, faceDistance = decor.faceDistance + outward.roundToInt())
                                 else decor.copy(starCorner = anchor.first, starOffsetX = anchor.second, starDistance = decor.starDistance + outward.roundToInt())).normalized()
                         }, onDecorationDragEnd = { vm.setBubbleDecoration(decor) }) { ink ->
-                        if (sample == "voice") Text("▶  8 秒", color = ink, fontSize = 15.sp)
+                        if (sample == "voice") {
+                            Box(Modifier.heightIn(min = 28.dp), contentAlignment = Alignment.CenterStart) {
+                                Text("▶  8 秒", color = ink, fontSize = 15.sp)
+                            }
+                        }
                         else Text(if (sample == "long") "刚刚想起一件小事，想慢慢讲给你听。你在的话，我会很开心。" else "你在呀。",
                             color = ink, style = type.body)
                     }
                     if (sample == "spacing") ChatBubbleSurface(Modifier.widthIn(max = 280.dp), mine, chosen,
-                        x.roundToInt(), y.roundToInt(), decor, background, messageSpacing = gap) { ink ->
+                        x.roundToInt(), y.roundToInt(), decor, background,
+                        minBodyHeight = minTextHeight) { ink ->
                         Text("想和你说件小事。", color = ink, style = type.body)
                     }
                     }
@@ -146,7 +153,7 @@ fun BubbleLabScreen(onBack: () -> Unit) {
                     Chip(if (decorationDetails) "收起装饰编辑" else "添加装饰 / 编辑", decorationDetails) { decorationDetails = !decorationDetails }
                     if (decorationDetails) BubbleComponentsEditor(decor, selectedComponent, { selectedComponent = it }, { decor = it }, vm::setBubbleDecoration, vm::importBubbleComponent, vm.bubbleImageBusy, vm.bubbleImageError)
                 }
-                Section("保存与分享") { BubblePresetsEditor(settings.bubblePresets, vm) }
+                Section("保存与分享") { BubblePresetsEditor(settings.bubblePresets.filter { it.look == null }, vm) }
                 Section("更多设置") {
                     Chip(if (backgroundDetails) "收起材质与配色" else "材质与配色", backgroundDetails) { backgroundDetails = !backgroundDetails }
                     if (backgroundDetails) {

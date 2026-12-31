@@ -77,7 +77,12 @@ class PhoneStatusReader(context: Context, private val clock: () -> Long = System
             (if (value.incomplete) "。部分时段缺少记录，仅计算可确认的时段。" else "。") +
             "这是系统事件估算，可能与手机自带统计不同；不代表一直注视屏幕，不包含应用明细，也没有读取屏幕内容。"
     }
-    override suspend fun appUsage(): String = withContext(Dispatchers.IO) {
+    override suspend fun appUsage(): String = appReport(null)
+
+    // Only the explicitly opted-in quick tile can request this narrower, time-sensitive view.
+    internal suspend fun recentApp(at: Long): String = appReport(at)
+
+    private suspend fun appReport(tap: Long?): String = withContext(Dispatchers.IO) {
         requireUsageAccess()
         if (context.getSystemService(UserManager::class.java)?.isUserUnlocked != true)
             throw ToolFailure("设备尚未完成开机解锁，暂时不能查询应用时长。", "暂时不可用")
@@ -113,6 +118,16 @@ class PhoneStatusReader(context: Context, private val clock: () -> Long = System
         }
         val result = AppUse.estimate(events, begin, now)
             ?: throw ToolFailure("系统暂无可用的应用前台记录，不能当作零分钟。", "暂无统计")
+        if (tap != null) {
+            requireUsageAccess()
+            val pkg = recentPackage(events, tap, context.packageName) ?: return@withContext ""
+            val label = runCatching {
+                context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0))
+                    .toString().filter { !it.isISOControl() }.take(40)
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@withContext ""
+            val duration = result.durations[pkg]?.let { "，今日前台约 " + ScreenUse.duration(it) }.orEmpty()
+            return@withContext "刚才可能用过 " + JsonPrimitive(label) + duration
+        }
         val ranked = result.durations.entries.sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })
         val reply = buildString {
             appendLine("查询时间：${stamp(now)}；日期：${local.toLocalDate()}")
@@ -141,4 +156,22 @@ class PhoneStatusReader(context: Context, private val clock: () -> Long = System
         }.getOrDefault(false)
         fun accessIntent(context: Context) = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:${context.packageName}"))
     }
+}
+
+internal fun recentPackage(events: List<AppUseEvent>, tap: Long, own: String): String? {
+    for (event in events.asReversed()) {
+        if (event.at > tap) continue
+        if (tap - event.at > 30 * 60_000L) return null
+        when (event.kind) {
+            AppUseEvent.Kind.Lock, AppUseEvent.Kind.Off, AppUseEvent.Kind.Shutdown,
+            AppUseEvent.Kind.Startup -> return null
+            AppUseEvent.Kind.Resume -> {
+                val pkg = event.packageName
+                if (pkg == "com.android.systemui" || pkg == "android") continue
+                return pkg.takeUnless { it.isBlank() || it == own }
+            }
+            else -> Unit
+        }
+    }
+    return null
 }

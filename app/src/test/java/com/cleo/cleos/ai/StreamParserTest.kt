@@ -174,6 +174,44 @@ class StreamParserTest {
         assertTrue(calls.isEmpty())
     }
 
+    @Test
+    fun leakedDeepSeekMarkupNeverReachesTheBubbleEvenAcrossSingleCharacterChunks() {
+        val p = StreamParser(filtersDeepSeekToolMarkup = true)
+        val text = "我看看。<｜DSML｜function_calls>内部参数</｜DSML｜function_calls>" +
+            "<｜｜DSML｜｜ tool_calls>内部参数</｜｜DSML｜｜ tool_calls>" +
+            "<|DSML| calls>内部参数</|DSML| calls>好啦，1 < 3"
+        val events = text.flatMap { char ->
+            p.feed("""{"choices":[{"delta":{"content":${Json.encodeToString(char.toString())}}}]}""")
+        } + p.finish()
+        assertEquals("我看看。好啦，1 < 3", events.filterIsInstance<ChatEvent.Delta>().joinToString("") { it.text })
+        assertTrue(p.toolCalls().isEmpty())
+    }
+
+    @Test
+    fun truncatedDeepSeekMarkupWithoutAnAnswerReportsAnErrorInEitherResponseMode() {
+        val marker = Json.encodeToString("<｜DSML｜function_calls")
+        val streaming = StreamParser(filtersDeepSeekToolMarkup = true)
+        assertTrue(streaming.feed("""{"choices":[{"delta":{"content":$marker}}]}""").isEmpty())
+        val streamedError = runCatching { streaming.finish() }.exceptionOrNull() as ChatException
+        val whole = StreamParser(filtersDeepSeekToolMarkup = true)
+        val wholeError = runCatching {
+            whole.wholeReply("""{"choices":[{"message":{"content":$marker}}]}""")
+        }.exceptionOrNull() as ChatException
+        assertEquals("模型返回了工具调用标记，没能生成回复。请重试。", streamedError.message)
+        assertEquals(streamedError.message, wholeError.message)
+        assertFalse(wholeError.wrongEndpoint)
+    }
+
+    @Test
+    fun aValidStructuredCallStillRunsWhenDeepSeekAlsoLeaksMarkup() {
+        val p = StreamParser(filtersDeepSeekToolMarkup = true)
+        val events = p.wholeReply(
+            """{"choices":[{"message":{"content":"<｜DSML｜ calls>ignored","tool_calls":[{"id":"call_1","function":{"name":"get_weather","arguments":"{}"}}]}}]}""",
+        )
+        assertTrue(events.isEmpty())
+        assertEquals(listOf(ToolCall("call_1", "get_weather", "{}")), p.toolCalls())
+    }
+
     @Test(expected = ChatException::class)
     fun anErrorInTheStreamThrows() {
         StreamParser().feed("""{"error":{"message":"context too long"}}""")

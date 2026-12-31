@@ -1,5 +1,6 @@
 package com.cleo.cleos.ai
 
+import com.cleo.cleos.data.ThoughtSource
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -21,7 +22,11 @@ import kotlinx.serialization.json.jsonPrimitive
  * arguments as an object instead of a string, and some leave `index` out, in which case
  * a new id means a new call and a piece without an id continues the last one.
  */
-internal class StreamParser {
+internal class StreamParser(
+    private val readsUsdCost: Boolean = false,
+    private val readsDeepSeekSearch: Boolean = false,
+    filtersDeepSeekToolMarkup: Boolean = false,
+) {
     private val json = Json { ignoreUnknownKeys = true }
 
     private class Pending {
@@ -33,9 +38,16 @@ internal class StreamParser {
 
     private val calls = sortedMapOf<Int, Pending>()
     private val think = ThinkSplitter()
+    private val toolMarkup = if (filtersDeepSeekToolMarkup) DeepSeekToolMarkup() else null
+    private var hasVisibleText = false
     private val structure = StreamStructure()
+    private val finalReasoning = StringBuilder()
+    private var searchResult: DeepSeekSearchResult? = null
 
-    fun diagnostic(): String = structure.diagnostic(calls.size)
+    fun webSearchResult(): DeepSeekSearchResult? = searchResult
+
+    fun diagnostic(): String = structure.diagnostic(calls.size) +
+        if (toolMarkup?.detected == true) " rawDeepSeekToolMarkup=true" else ""
 
     /** What the service said this request cost, once it has said it; null if it never does. */
     var usage: com.cleo.cleos.data.UsageStep? = null
@@ -48,9 +60,13 @@ internal class StreamParser {
         obj["error"]?.let { throw ChatException("服务端报错：" + errorText(it)) }
         // Token counts: usually one last chunk with empty choices (asked for by stream_options),
         // though some services repeat a running total on every chunk. The last one wins.
-        com.cleo.cleos.data.MessageUsages.parse(obj["usage"])?.let { usage = it }
+        com.cleo.cleos.data.MessageUsages.parse(obj["usage"], readsUsdCost)?.let { usage = it }
         // A relay that ignores stream:true sends the whole reply as one JSON, under "message".
         val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+        if (readsDeepSeekSearch) {
+            val event = choice?.get("server_tool_event") as? JsonObject
+            if (event?.string("type") == "step_reasoning_done") finalReasoning.clear()
+        }
         val delta = (choice?.get("delta") ?: choice?.get("message")) as? JsonObject
             ?: return emptyList()
         val events = ArrayList<ChatEvent>(2)
@@ -58,13 +74,35 @@ internal class StreamParser {
         // DeepSeek and most others say reasoning_content; OpenRouter says reasoning. Some
         // servers send both with the same words, so reasoning only counts on its own.
         val reasoning = text("reasoning_content")
+        if (readsDeepSeekSearch) {
+            reasoning?.let(finalReasoning::append)
+            val annotations = delta["annotations"] as? JsonArray
+            val calls = delta["server_tool_calls"] as? JsonArray
+            if (annotations != null || calls != null) {
+                searchResult = DeepSeekSearchResult(
+                    DeepSeekWebSearch.sources(annotations.orEmpty()),
+                    calls?.takeIf { it.isNotEmpty() },
+                    finalReasoning.toString(),
+                )
+            }
+        }
         if (reasoning != null) {
             events += ChatEvent.Reasoning(reasoning)
         } else {
             text("reasoning")?.let { events += ChatEvent.Reasoning(it, sendBack = false) }
         }
-        text("content")?.let { events += think.split(it) }
+        for (detail in (delta["reasoning_details"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()) {
+            if (detail.string("type") != "reasoning.summary") continue
+            detail.string("summary")?.takeIf(String::isNotEmpty)?.let {
+                events += ChatEvent.Reasoning(it, sendBack = false, source = ThoughtSource.ProviderSummary)
+            }
+        }
+        text("content")?.let {
+            val clean = toolMarkup?.feed(it) ?: it
+            if (clean.isNotEmpty()) events += think.split(clean)
+        }
         (delta["tool_calls"] as? JsonArray)?.forEach { piece -> (piece as? JsonObject)?.let(::addPiece) }
+        recordVisibleText(events)
         return events
     }
 
@@ -93,7 +131,21 @@ internal class StreamParser {
     }
 
     /** What was still held back when the stream ended. */
-    fun finish(): List<ChatEvent> = think.finish()
+    fun finish(): List<ChatEvent> {
+        val tail = toolMarkup?.finish().orEmpty()
+        val events = if (tail.isEmpty()) think.finish() else think.split(tail) + think.finish()
+        recordVisibleText(events)
+        if (toolMarkup?.detected == true && !hasVisibleText && calls.values.none { it.name.isNotEmpty() }) {
+            throw ChatException("模型返回了工具调用标记，没能生成回复。请重试。", serviceSpoke = true)
+        }
+        return events
+    }
+
+    private fun recordVisibleText(events: List<ChatEvent>) {
+        if (toolMarkup != null && !hasVisibleText) {
+            hasVisibleText = events.any { it is ChatEvent.Delta && it.text.isNotBlank() }
+        }
+    }
 
     /** The calls, in order, once the stream is over. Pieces that never got a name are dropped. */
     fun toolCalls(): List<ToolCall> = calls.values

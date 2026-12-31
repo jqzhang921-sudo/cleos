@@ -5,16 +5,42 @@ import com.cleo.cleos.data.MessageAudio
 import com.cleo.cleos.data.MessageAudios
 import com.cleo.cleos.data.db.CompanionEntity
 import com.cleo.cleos.data.db.MessageEntity
+import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.io.File
 import java.time.LocalDateTime
 import java.time.ZoneId
 
 class VoiceTest {
+    @Test
+    fun deepSeekPresetUploadsOnlyTheWavWithoutRequiringAModel() {
+        val preset = Voice.presets.single { it.name == "DeepSeek" }
+        assertTrue(preset.model.isEmpty())
+        assertTrue(Voice.ready(AppSettings(voiceBaseUrl = preset.baseUrl)))
+        assertFalse(Voice.ready(AppSettings(voiceBaseUrl = "https://api.deepseek.com.example.org")))
+        val file = File.createTempFile("voice-test", ".wav")
+        try {
+            file.writeBytes(Voice.silence())
+            val deepSeek = Voice.request(ApiEndpoint(preset.baseUrl, "test-key", ""), file)
+            assertEquals("https://api.deepseek.com/v1/tools/asr", deepSeek.url.toString())
+            assertEquals("Bearer test-key", deepSeek.header("Authorization"))
+            val form = Buffer().also { deepSeek.body!!.writeTo(it) }.readUtf8()
+            assertTrue(form.contains("name=\"file\"") && form.contains("audio/wav") && form.contains("RIFF"))
+            assertFalse(form.contains("name=\"model\""))
+            val generic = Voice.request(ApiEndpoint("https://relay.example.org/v1", "test-key", "asr-model"), file)
+            val genericForm = Buffer().also { generic.body!!.writeTo(it) }.readUtf8()
+            assertTrue(genericForm.contains("name=\"model\"") && genericForm.contains("asr-model"))
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test
     fun theEndpointIsFoundFromTheAddress() {
         assertEquals("https://api.example.com/v1/audio/transcriptions", Voice.url("https://api.example.com/v1"))
@@ -29,6 +55,10 @@ class VoiceTest {
         assertEquals("", Voice.text("""{"text":""}"""))
         assertNull(Voice.text("""{"error":{"message":"x"}}"""))
         assertNull(Voice.text("<html>busy</html>"))
+        assertNull(Voice.text("""{"text":false}"""))
+        assertNull(Voice.text("""{"text":"wrong","error":{"message":"x"}}"""))
+        assertEquals("你好", Voice.text("""{"data":{"text":"你好"}}"""))
+        assertEquals("今天", Voice.text("""{"result":{"text":"今天"}}"""))
     }
 
     @Test

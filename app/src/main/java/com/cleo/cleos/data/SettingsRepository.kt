@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.cleo.cleos.ai.Greeting
 import com.cleo.cleos.ai.ReplyWhen
@@ -28,18 +29,23 @@ enum class GlassMode { Auto, Light, Dark }
  */
 data class AppSettings(
     val photoLibrary: PhotoLibrary = PhotoLibrary.Openverse,
+    val imageGeneration: ImageGenerationSettings = ImageGenerationSettings(),
+    val memoryEmbedding: MemoryEmbeddingSettings = MemoryEmbeddingSettings(),
     /** Per-TA opt-in for gallery photos in their own feed posts. */
     val feedPhotoTas: Set<Long> = emptySet(),
     val feedInterests: String = "",
     val feedRssUrl: String = "",
     val feedNewsSources: String = "",
     val feedCover: String? = null,
+    val feedBackground: String? = null,
+    val feedShade: Int = 60,
     val feedBio: String = "",
     val userName: String = "",
     /** How many recent messages go to the model with each turn. */
     val historySize: Int = 40,
     /** File name inside ImageStore, or null for the built-in wallpaper. */
     val wallpaper: String? = null,
+    val wallpaperSound: Boolean = false,
     val glassMode: GlassMode = GlassMode.Auto,
     val glassAutoTint: Boolean = true,
     /** Wallpaper analysis, cached so startup doesn't decode the image to pick colours. */
@@ -63,6 +69,7 @@ data class AppSettings(
         ToolGroup.Avatar,
         ToolGroup.Weather,
         ToolGroup.Letters,
+        ToolGroup.WalletGifts,
         ToolGroup.Memory,
         ToolGroup.Lore,
         ToolGroup.Alarm,
@@ -81,16 +88,26 @@ data class AppSettings(
     val chatAvatars: Boolean = true,
     /** Beside every bubble, the way WeChat does; otherwise once for several in a row from one side. */
     val avatarEachMessage: Boolean = false,
+    val squareChatAvatars: Boolean = false,
+    val chatRemarks: Map<String, String> = emptyMap(),
     /** How big the chat's text is, in sp (ChatType.SIZES). */
     val chatTextSize: Int = 15,
+    val stickerSizeDp: Int = 120,
+    val inspirationEnabled: Boolean = true,
     /** Voice transcripts start collapsed unless the person prefers reading alongside audio. */
     val expandVoiceText: Boolean = false,
     /** Whether the TA's thinking shows as a card in the chat ("想了 12 秒"). Purely how it is drawn. */
     val showThought: Boolean = true,
     /** Optional usage labels and details; recording and billing are unaffected. */
     val showTokenUsage: Boolean = false,
+    val hideChatModelName: Boolean = false,
+    val enterToSend: Boolean = false,
+    val deepSeekWebSearch: Boolean = false,
+    val autoTranslateMessages: Boolean = false,
+    val messageTranslationLanguage: String = MessageTranslationRules.DEFAULT_LANGUAGE,
     val messageRichText: Boolean = true,
     val messageColors: Boolean = false,
+    val answerExplanationModels: Set<String> = emptySet(),
     /** 拍一拍 (Pats): the verb's one character, what follows the TA's name, and whether the phone buzzes. */
     val patVerb: String = Pats.VERB,
     val patSuffix: String = "",
@@ -100,23 +117,31 @@ data class AppSettings(
     val myBubbleTheme: String = "glass",
     val bubblePaddingX: Int = 10,
     val bubblePaddingY: Int = 6,
+    val toolLimitEnabled: Boolean = true,
+    val toolRounds: Int = 10,
+    val plainReplies: Boolean = false,
     val messageSpacing: Int = BubbleSpacing.DEFAULT,
     val bubblePresets: List<BubblePreset> = emptyList(),
     val bubbleDecoration: BubbleDecoration = BubbleDecoration(),
     val bubbleBackgrounds: Map<String, BubbleBackground> = emptyMap(),
     /** Each TA can use a different theme; keys are companion ids, preserved by backups. */
     val taBubbleThemes: Map<String, String> = emptyMap(),
+    val quietListening: Map<String, Int> = emptyMap(),
+    val playlists: Map<String, List<SharedSong>> = emptyMap(),
     /** The notification permission was asked for once already; after that it is theirs to change in settings. */
     val notificationsAsked: Boolean = false,
     /** When a letter's reply should come, as picked the last time one was sent. */
     val letterReply: ReplyWhen = ReplyWhen.Hours,
     /** The least time, in days, between two letters a TA writes of their own. */
+    val holidayLetters: Map<String, HolidayPlan> = emptyMap(),
     val letterEveryDays: Int = 5,
     val defaultEnvelopeTheme: String = "ink-white",
     val customEnvelopeThemes: List<EnvelopeSnapshot> = emptyList(),
     val aiEnvelopeChoice: Boolean = false,
     /** Where voice messages are turned into text (an OpenAI-shaped /audio/transcriptions), and with which model. */
     val voiceBaseUrl: String = "",
+    val nativeMultimodal: Set<String> = emptySet(),
+    val videoOptions: Set<String> = emptySet(),
     val voiceModel: String = "",
     /** The TA's voice messages: which service makes them (a VoiceService key; empty for none yet). */
     val speechEngine: String = "",
@@ -156,6 +181,9 @@ object ApiPresets {
     val DeepSeek = ApiPreset("DeepSeek", "https://api.deepseek.com", "deepseek-v4-flash")
     val all = listOf(
         DeepSeek,
+        ApiPreset("Gemini", com.cleo.cleos.ai.NativeModel.GEMINI_BASE, com.cleo.cleos.ai.NativeModel.GEMINI_CHAT),
+        ApiPreset("千问 · 新加坡", com.cleo.cleos.ai.QwenCloud.SINGAPORE, com.cleo.cleos.ai.NativeModel.QWEN_CHAT),
+        ApiPreset("千问 · 北京", com.cleo.cleos.ai.QwenCloud.BEIJING, com.cleo.cleos.ai.NativeModel.QWEN_CHAT),
         // GLM-5.3-Flash: cheap (a tenth of GLM-5.3), and it sees pictures, which the chat sends.
         // Its API has no list of models; these are the chat ones its docs name (2026-10).
         ApiPreset(
@@ -180,6 +208,15 @@ object ApiPresets {
 private val Context.settingsStore by preferencesDataStore(name = "settings")
 
 class SettingsRepository(private val context: Context) {
+    private fun chatVisionKey(owner: Long, createdAt: Long) = stringPreferencesKey("chat_vision:$owner:$createdAt")
+
+    fun chatVision(owner: Long, createdAt: Long): Flow<ChatVisionSettings> =
+        context.settingsStore.data.map { ChatVisionSettings.decode(it[chatVisionKey(owner, createdAt)]) }
+
+    suspend fun setChatVision(owner: Long, createdAt: Long, config: ChatVisionSettings) {
+        context.settingsStore.edit { it[chatVisionKey(owner, createdAt)] = config.encode() }
+    }
+
     private object Keys {
         // The one TA of before (see LegacyTa).
         val apiBaseUrl = stringPreferencesKey("api_base_url")
@@ -192,6 +229,7 @@ class SettingsRepository(private val context: Context) {
 
         val userName = stringPreferencesKey("user_name")
         val historySize = intPreferencesKey("history_size")
+        val wallpaperSound = booleanPreferencesKey("wallpaper_sound")
         val wallpaper = stringPreferencesKey("wallpaper")
         val glassMode = stringPreferencesKey("glass_mode")
         val glassAutoTint = booleanPreferencesKey("glass_auto_tint")
@@ -203,18 +241,30 @@ class SettingsRepository(private val context: Context) {
         val glassTuning = stringPreferencesKey("glass_tuning")
         val tools = stringPreferencesKey("tools")
         val photoLibrary = stringPreferencesKey("photo_library")
+        val imageGeneration = stringPreferencesKey("image_generation")
+        val memoryEmbedding = stringPreferencesKey("memory_embedding")
         val feedPhotoTas = stringPreferencesKey("feed_photo_tas")
         val weatherCity = stringPreferencesKey("weather_city")
         val userAvatar = stringPreferencesKey("user_avatar")
         val persistentIncomingAlerts = booleanPreferencesKey("persistent_incoming_alerts")
         val chatAvatars = booleanPreferencesKey("chat_avatars")
+        val squareChatAvatars = booleanPreferencesKey("square_chat_avatars")
+        val chatRemarks = stringPreferencesKey("chat_remarks")
         val avatarEachMessage = booleanPreferencesKey("avatar_each_message")
         val chatTextSize = intPreferencesKey("chat_text_size")
+        val stickerSizeDp = intPreferencesKey("sticker_size_dp")
+        val inspirationEnabled = booleanPreferencesKey("inspiration_enabled")
         val expandVoiceText = booleanPreferencesKey("expand_voice_text")
         val showThought = booleanPreferencesKey("show_thought")
         val showTokenUsage = booleanPreferencesKey("show_token_usage")
+        val hideChatModelName = booleanPreferencesKey("hide_chat_model_name")
+        val enterToSend = booleanPreferencesKey("enter_to_send")
+        val deepSeekWebSearch = booleanPreferencesKey("deepseek_web_search")
+        val autoTranslateMessages = booleanPreferencesKey("auto_translate_messages")
+        val messageTranslationLanguage = stringPreferencesKey("message_translation_language")
         val messageRichText = booleanPreferencesKey("message_rich_text")
         val messageColors = booleanPreferencesKey("message_colors")
+        val answerExplanationModels = stringSetPreferencesKey("answer_explanation_models")
         val patVerb = stringPreferencesKey("pat_verb")
         val patSuffix = stringPreferencesKey("pat_suffix")
         val patBuzz = booleanPreferencesKey("pat_buzz")
@@ -222,23 +272,33 @@ class SettingsRepository(private val context: Context) {
         val feedRssUrl = stringPreferencesKey("feed_rss_url")
         val feedNewsSources = stringPreferencesKey("feed_news_sources")
         val feedCover = stringPreferencesKey("feed_cover")
+        val feedBackground = stringPreferencesKey("feed_background")
+        val feedShade = intPreferencesKey("feed_shade")
         val feedBio = stringPreferencesKey("feed_bio")
         val myBubble = intPreferencesKey("my_bubble")
         val myBubbleTheme = stringPreferencesKey("my_bubble_theme")
         val bubblePaddingX = intPreferencesKey("bubble_padding_x")
         val bubblePaddingY = intPreferencesKey("bubble_padding_y")
+        val toolLimitEnabled = booleanPreferencesKey("tool_limit_enabled")
+        val toolRounds = intPreferencesKey("tool_rounds")
+        val plainReplies = booleanPreferencesKey("plain_replies")
         val messageSpacing = intPreferencesKey("message_spacing")
         val bubblePresets = stringPreferencesKey("bubble_presets")
         val bubbleDecoration = stringPreferencesKey("bubble_decoration")
         val bubbleBackgrounds = stringPreferencesKey("bubble_backgrounds")
         val taBubbleThemes = stringPreferencesKey("ta_bubble_themes")
+        val quietListening = stringPreferencesKey("quiet_listening_v1")
+        val playlists = stringPreferencesKey("shared_playlists")
         val notificationsAsked = booleanPreferencesKey("notifications_asked")
         val letterReply = stringPreferencesKey("letter_reply")
+        val holidayLetters = stringPreferencesKey("holiday_letters_v1")
         val letterEveryDays = intPreferencesKey("letter_every_days")
         val defaultEnvelopeTheme = stringPreferencesKey("default_envelope_theme")
         val customEnvelopeThemes = stringPreferencesKey("custom_envelope_themes")
         val aiEnvelopeChoice = booleanPreferencesKey("ai_envelope_choice")
         val voiceBaseUrl = stringPreferencesKey("voice_base_url")
+        val nativeMultimodal = stringSetPreferencesKey("native_multimodal_tas")
+        val videoOptions = stringSetPreferencesKey("video_options")
         val voiceModel = stringPreferencesKey("voice_model")
         val speechEngine = stringPreferencesKey("speech_engine")
         val speechBaseUrl = stringPreferencesKey("speech_base_url")
@@ -250,6 +310,8 @@ class SettingsRepository(private val context: Context) {
         val minimaxGlobal = booleanPreferencesKey("minimax_global")
         val earVoice = booleanPreferencesKey("ear_voice")
         val currentConversation = stringPreferencesKey("current_conversation")
+        val previousConversation = longPreferencesKey("previous_conversation")
+        val conversationSwitchedAt = longPreferencesKey("conversation_switched_at")
         val currentGroup = longPreferencesKey("current_group")
         val currentCompanion = longPreferencesKey("current_companion")
         val morningGreeted = longPreferencesKey("morning_greeted")
@@ -261,6 +323,26 @@ class SettingsRepository(private val context: Context) {
     val todoCalendar: Flow<Boolean> = context.settingsStore.data.map { it[todoCalendarKey] ?: false }
     suspend fun setTodoCalendar(enabled: Boolean) {
         context.settingsStore.edit { it[todoCalendarKey] = enabled }
+    }
+
+    private val homeCompanionOrderKey = stringPreferencesKey("home_companion_order")
+    internal val homeCompanionOrder: Flow<List<Long>> = context.settingsStore.data.map { prefs ->
+        prefs[homeCompanionOrderKey].orEmpty().split(',').mapNotNull { it.toLongOrNull()?.takeIf { id -> id > 0 } }.distinct()
+    }
+    internal suspend fun setHomeCompanionOrder(order: List<Long>) {
+        context.settingsStore.edit { it[homeCompanionOrderKey] = order.distinct().joinToString(",") }
+    }
+
+    private val ticketColorKey = stringPreferencesKey("wallet_ticket_color")
+    val ticketColor: Flow<String> = context.settingsStore.data.map { it[ticketColorKey] ?: "auto" }
+    suspend fun setTicketColor(value: String) {
+        context.settingsStore.edit { it[ticketColorKey] = value }
+    }
+
+    private val walletCardOnlyKey = booleanPreferencesKey("wallet_card_only")
+    val walletCardOnly: Flow<Boolean> = context.settingsStore.data.map { it[walletCardOnlyKey] ?: false }
+    suspend fun toggleWalletCardOnly() {
+        context.settingsStore.edit { it[walletCardOnlyKey] = !(it[walletCardOnlyKey] ?: false) }
     }
 
     val settings: Flow<AppSettings> = context.settingsStore.data.map { it.toSettings() }
@@ -281,10 +363,13 @@ class SettingsRepository(private val context: Context) {
             feedRssUrl = this[Keys.feedRssUrl].orEmpty(),
             feedNewsSources = this[Keys.feedNewsSources].orEmpty(),
             feedCover = this[Keys.feedCover],
+            feedBackground = this[Keys.feedBackground],
+            feedShade = (this[Keys.feedShade] ?: 60).coerceIn(0, 95),
             feedBio = this[Keys.feedBio].orEmpty(),
             userName = this[Keys.userName] ?: d.userName,
             historySize = this[Keys.historySize] ?: d.historySize,
             wallpaper = this[Keys.wallpaper],
+            wallpaperSound = this[Keys.wallpaperSound] ?: false,
             glassMode = this[Keys.glassMode]?.let { runCatching { GlassMode.valueOf(it) }.getOrNull() } ?: d.glassMode,
             glassAutoTint = this[Keys.glassAutoTint] ?: d.glassAutoTint,
             wallpaperDark = this[Keys.wallpaperDark]?.toBooleanStrictOrNull(),
@@ -295,18 +380,30 @@ class SettingsRepository(private val context: Context) {
             glassTuning = decodeTuning(this[Keys.glassTuning]),
             tools = this[Keys.tools]?.let(::decodeTools) ?: d.tools,
             photoLibrary = PhotoLibrary.decode(this[Keys.photoLibrary]),
+            imageGeneration = ImageGenerationSettings.decode(this[Keys.imageGeneration]),
+            memoryEmbedding = MemoryEmbeddingSettings.decode(this[Keys.memoryEmbedding]),
             feedPhotoTas = decodeFeedPhotoTas(this[Keys.feedPhotoTas]),
             weatherCity = this[Keys.weatherCity] ?: d.weatherCity,
             userAvatar = this[Keys.userAvatar],
             persistentIncomingAlerts = this[Keys.persistentIncomingAlerts] ?: d.persistentIncomingAlerts,
             chatAvatars = this[Keys.chatAvatars] ?: d.chatAvatars,
+            squareChatAvatars = this[Keys.squareChatAvatars] ?: false,
+            chatRemarks = runCatching { tuningJson.decodeFromString<Map<String, String>>(this[Keys.chatRemarks] ?: "{}") }.getOrDefault(emptyMap()),
             avatarEachMessage = this[Keys.avatarEachMessage] ?: d.avatarEachMessage,
             chatTextSize = this[Keys.chatTextSize] ?: d.chatTextSize,
+            stickerSizeDp = (this[Keys.stickerSizeDp] ?: d.stickerSizeDp).coerceIn(48, 160),
+            inspirationEnabled = this[Keys.inspirationEnabled] ?: d.inspirationEnabled,
             expandVoiceText = this[Keys.expandVoiceText] ?: d.expandVoiceText,
             showThought = this[Keys.showThought] ?: d.showThought,
             showTokenUsage = this[Keys.showTokenUsage] ?: d.showTokenUsage,
+            hideChatModelName = this[Keys.hideChatModelName] ?: d.hideChatModelName,
+            enterToSend = this[Keys.enterToSend] ?: d.enterToSend,
+            deepSeekWebSearch = this[Keys.deepSeekWebSearch] ?: d.deepSeekWebSearch,
+            autoTranslateMessages = this[Keys.autoTranslateMessages] ?: d.autoTranslateMessages,
+            messageTranslationLanguage = MessageTranslationRules.language(this[Keys.messageTranslationLanguage]),
             messageRichText = this[Keys.messageRichText] ?: d.messageRichText,
             messageColors = this[Keys.messageColors] ?: d.messageColors,
+            answerExplanationModels = this[Keys.answerExplanationModels] ?: d.answerExplanationModels,
             patVerb = this[Keys.patVerb]?.takeIf { it.isNotBlank() } ?: d.patVerb,
             patSuffix = this[Keys.patSuffix] ?: d.patSuffix,
             patBuzz = this[Keys.patBuzz] ?: d.patBuzz,
@@ -314,18 +411,28 @@ class SettingsRepository(private val context: Context) {
             myBubbleTheme = this[Keys.myBubbleTheme] ?: "glass",
             bubblePaddingX = (this[Keys.bubblePaddingX] ?: 10).coerceIn(6, 24),
             bubblePaddingY = (this[Keys.bubblePaddingY] ?: 6).coerceIn(4, 16),
+            toolLimitEnabled = this[Keys.toolLimitEnabled] ?: d.toolLimitEnabled,
+            toolRounds = (this[Keys.toolRounds] ?: d.toolRounds).coerceIn(1, 50),
+            plainReplies = this[Keys.plainReplies] ?: false,
             messageSpacing = BubbleSpacing.normalized(this[Keys.messageSpacing] ?: BubbleSpacing.DEFAULT),
             bubblePresets = runCatching { tuningJson.decodeFromString<List<BubblePreset>>(this[Keys.bubblePresets] ?: "[]").distinctBy { it.id }.take(50).map { it.normalized() } }.getOrDefault(emptyList()),
             bubbleDecoration = runCatching { tuningJson.decodeFromString<BubbleDecoration>(this[Keys.bubbleDecoration] ?: "{}").normalized() }.getOrDefault(BubbleDecoration()),
             bubbleBackgrounds = runCatching { tuningJson.decodeFromString<Map<String, BubbleBackground>>(this[Keys.bubbleBackgrounds] ?: "{}").mapValues { it.value.normalized() } }.getOrDefault(emptyMap()),
             taBubbleThemes = decodeVoices(this[Keys.taBubbleThemes]),
+            quietListening = runCatching { tuningJson.decodeFromString<Map<String, Int>>(this[Keys.quietListening] ?: "{}") }.getOrDefault(emptyMap()),
+            playlists = runCatching { tuningJson.decodeFromString<Map<String, List<SharedSong>>>(this[Keys.playlists] ?: "{}") }.getOrDefault(emptyMap()),
             notificationsAsked = this[Keys.notificationsAsked] ?: d.notificationsAsked,
             letterReply = ReplyWhen.of(this[Keys.letterReply]),
+            holidayLetters = this[Keys.holidayLetters]?.let { raw ->
+                runCatching { tuningJson.decodeFromString<Map<String, HolidayPlan>>(raw) }.getOrNull()
+            }.orEmpty(),
             letterEveryDays = this[Keys.letterEveryDays] ?: d.letterEveryDays,
             defaultEnvelopeTheme = this[Keys.defaultEnvelopeTheme] ?: d.defaultEnvelopeTheme,
             customEnvelopeThemes = runCatching { EnvelopeThemes.custom(tuningJson.decodeFromString<List<EnvelopeSnapshot>>(this[Keys.customEnvelopeThemes] ?: "[]")) }.getOrDefault(emptyList()),
             aiEnvelopeChoice = this[Keys.aiEnvelopeChoice] ?: false,
             voiceBaseUrl = this[Keys.voiceBaseUrl] ?: d.voiceBaseUrl,
+            nativeMultimodal = this[Keys.nativeMultimodal] ?: d.nativeMultimodal,
+            videoOptions = this[Keys.videoOptions] ?: d.videoOptions,
             voiceModel = this[Keys.voiceModel] ?: d.voiceModel,
             speechEngine = speechEngine,
             speechVoices = speechVoices,
@@ -346,6 +453,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.historySize] = next.historySize
             prefs[Keys.glassMode] = next.glassMode.name
             prefs[Keys.glassAutoTint] = next.glassAutoTint
+            prefs[Keys.wallpaperSound] = next.wallpaperSound
             if (next.wallpaper != null) prefs[Keys.wallpaper] = next.wallpaper else prefs.remove(Keys.wallpaper)
             if (next.wallpaperDark != null) prefs[Keys.wallpaperDark] = next.wallpaperDark.toString() else prefs.remove(Keys.wallpaperDark)
             if (next.wallpaperHue != null) prefs[Keys.wallpaperHue] = next.wallpaperHue else prefs.remove(Keys.wallpaperHue)
@@ -356,42 +464,64 @@ class SettingsRepository(private val context: Context) {
             // Always written, even when empty: "none" must not read back as "never set".
             prefs[Keys.tools] = encodeTools(next.tools)
             prefs[Keys.photoLibrary] = next.photoLibrary.name
+            prefs[Keys.imageGeneration] = next.imageGeneration.encode()
+            prefs[Keys.memoryEmbedding] = next.memoryEmbedding.encode()
             prefs[Keys.feedPhotoTas] = tuningJson.encodeToString(next.feedPhotoTas.filter { it > 0 }.sorted())
             prefs[Keys.weatherCity] = next.weatherCity
             if (next.userAvatar != null) prefs[Keys.userAvatar] = next.userAvatar else prefs.remove(Keys.userAvatar)
             prefs[Keys.persistentIncomingAlerts] = next.persistentIncomingAlerts
             prefs[Keys.chatAvatars] = next.chatAvatars
             prefs[Keys.avatarEachMessage] = next.avatarEachMessage
+            prefs[Keys.squareChatAvatars] = next.squareChatAvatars
+            prefs[Keys.chatRemarks] = tuningJson.encodeToString(next.chatRemarks)
             prefs[Keys.chatTextSize] = next.chatTextSize
+            prefs[Keys.stickerSizeDp] = next.stickerSizeDp.coerceIn(48, 160)
+            prefs[Keys.inspirationEnabled] = next.inspirationEnabled
             prefs[Keys.myBubbleTheme] = next.myBubbleTheme
             prefs[Keys.bubblePaddingX] = next.bubblePaddingX.coerceIn(6, 24)
             prefs[Keys.bubblePaddingY] = next.bubblePaddingY.coerceIn(4, 16)
+            prefs[Keys.toolLimitEnabled] = next.toolLimitEnabled
+            prefs[Keys.toolRounds] = next.toolRounds.coerceIn(1, 50)
+            prefs[Keys.plainReplies] = next.plainReplies
             prefs[Keys.messageSpacing] = BubbleSpacing.normalized(next.messageSpacing)
             prefs[Keys.bubblePresets] = tuningJson.encodeToString(next.bubblePresets.distinctBy { it.id }.take(50).map { it.normalized() })
             prefs[Keys.bubbleDecoration] = tuningJson.encodeToString(next.bubbleDecoration.normalized())
             prefs[Keys.bubbleBackgrounds] = tuningJson.encodeToString(next.bubbleBackgrounds.mapValues { it.value.normalized() })
             prefs[Keys.taBubbleThemes] = encodeVoices(next.taBubbleThemes)
+            prefs[Keys.quietListening] = tuningJson.encodeToString(next.quietListening)
+            prefs[Keys.playlists] = tuningJson.encodeToString(next.playlists)
             prefs[Keys.expandVoiceText] = next.expandVoiceText
             prefs[Keys.showThought] = next.showThought
             prefs[Keys.showTokenUsage] = next.showTokenUsage
+            prefs[Keys.hideChatModelName] = next.hideChatModelName
+            prefs[Keys.enterToSend] = next.enterToSend
+            prefs[Keys.deepSeekWebSearch] = next.deepSeekWebSearch
+            prefs[Keys.autoTranslateMessages] = next.autoTranslateMessages
+            prefs[Keys.messageTranslationLanguage] = MessageTranslationRules.language(next.messageTranslationLanguage)
             prefs[Keys.messageRichText] = next.messageRichText
             prefs[Keys.messageColors] = next.messageColors
+            prefs[Keys.answerExplanationModels] = next.answerExplanationModels
             prefs[Keys.patVerb] = next.patVerb
             prefs[Keys.patSuffix] = next.patSuffix
             prefs[Keys.patBuzz] = next.patBuzz
             prefs[Keys.feedInterests] = next.feedInterests.take(300)
             prefs[Keys.feedRssUrl] = next.feedRssUrl.take(2000)
             prefs[Keys.feedNewsSources] = next.feedNewsSources.take(200)
+            if (next.feedBackground != null) prefs[Keys.feedBackground] = next.feedBackground else prefs.remove(Keys.feedBackground)
+            prefs[Keys.feedShade] = next.feedShade.coerceIn(0, 95)
             if (next.feedCover != null) prefs[Keys.feedCover] = next.feedCover else prefs.remove(Keys.feedCover)
             prefs[Keys.feedBio] = next.feedBio.take(120)
             if (next.myBubble != null) prefs[Keys.myBubble] = next.myBubble else prefs.remove(Keys.myBubble)
             prefs[Keys.notificationsAsked] = next.notificationsAsked
             prefs[Keys.letterReply] = next.letterReply.key
+            prefs[Keys.holidayLetters] = tuningJson.encodeToString(next.holidayLetters)
             prefs[Keys.letterEveryDays] = next.letterEveryDays
             prefs[Keys.defaultEnvelopeTheme] = next.defaultEnvelopeTheme.take(100)
             prefs[Keys.customEnvelopeThemes] = tuningJson.encodeToString(EnvelopeThemes.custom(next.customEnvelopeThemes))
             prefs[Keys.aiEnvelopeChoice] = next.aiEnvelopeChoice
             prefs[Keys.voiceBaseUrl] = next.voiceBaseUrl
+            prefs[Keys.nativeMultimodal] = next.nativeMultimodal
+            prefs[Keys.videoOptions] = next.videoOptions
             prefs[Keys.voiceModel] = next.voiceModel
             prefs[Keys.speechEngine] = next.speechEngine
             prefs[Keys.speechVoices] = encodeVoices(next.speechVoices)
@@ -441,9 +571,30 @@ class SettingsRepository(private val context: Context) {
         context.settingsStore.edit { if (id == null) it.remove(Keys.currentGroup) else it[Keys.currentGroup] = id }
     }
 
+    data class ConversationSwitch(val previousId: Long, val switchedAt: Long)
+
+    suspend fun switchInto(id: Long): ConversationSwitch? {
+        val prefs = context.settingsStore.data.first()
+        if (prefs[Keys.currentConversation]?.toLongOrNull() != id) return null
+        val previous = prefs[Keys.previousConversation] ?: return null
+        val at = prefs[Keys.conversationSwitchedAt] ?: return null
+        return ConversationSwitch(previous, at)
+    }
+
     suspend fun setCurrentConversation(id: Long?) {
-        context.settingsStore.edit {
-            if (id == null) it.remove(Keys.currentConversation) else it[Keys.currentConversation] = id.toString()
+        context.settingsStore.edit { prefs ->
+            val previous = prefs[Keys.currentConversation]?.toLongOrNull()
+            if (id == null) {
+                prefs.remove(Keys.currentConversation)
+                prefs.remove(Keys.previousConversation)
+                prefs.remove(Keys.conversationSwitchedAt)
+            } else if (id != previous) {
+                prefs[Keys.currentConversation] = id.toString()
+                if (previous != null) {
+                    prefs[Keys.previousConversation] = previous
+                    prefs[Keys.conversationSwitchedAt] = System.currentTimeMillis()
+                }
+            }
         }
     }
 

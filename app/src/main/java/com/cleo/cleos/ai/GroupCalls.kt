@@ -13,7 +13,7 @@ import java.nio.ByteOrder
 data class GroupCallState(val session: Long, val groupId: Long, val title: String = "一起通话",
     val members: List<GroupMemberEntity> = emptyList(), val phase: CallPhase = CallPhase.Ringing,
     val answeredAt: Long? = null, val endedAt: Long? = null, val speakerId: Long? = null,
-    val muted: Boolean = false, val held: Boolean = false, val captions: List<CallCaption> = emptyList(),
+    val muted: Boolean = false, val held: Boolean = false, val needsResume: Boolean = false, val captions: List<CallCaption> = emptyList(),
     val problem: String? = null, val preparingVoice: Boolean = false,
     /** The person hung up: leave the call page even while durable writes are finishing. */
     val hangUpRequested: Boolean = false, val typing: Boolean = false)
@@ -70,6 +70,9 @@ class GroupCalls(context: Context, private val db: AppDatabase, private val grou
         player?.stop()
         job?.cancel()
     }
+    @Volatile private var currentFocus: Focus? = null
+    fun resumeAudio() = currentFocus?.resume() == true
+
     fun interrupt() { turn?.cancel(); player?.stop() }
     fun mute(value: Boolean) { mic?.muted = value; _state.update { it?.copy(muted = value) } }
 
@@ -120,7 +123,7 @@ class GroupCalls(context: Context, private val db: AppDatabase, private val grou
             check(chat.reserveGroupCall(conversations)) { "有一位 TA 正在私聊，请稍后再试" }
             privateHeld = true
             val common = settings.current()
-            setup(common.voiceBaseUrl.isNotBlank() && common.voiceModel.isNotBlank() && !secrets.key(common.voiceBaseUrl).isNullOrBlank(),
+            setup(Voice.ready(common) && !secrets.key(common.voiceBaseUrl).isNullOrBlank(),
                 "请先在设置 › 发语音里配好转写服务与 Key")
             val voices = held.tas.associate { ta ->
                 val voice = TaVoices.effective(common, ta)
@@ -128,7 +131,8 @@ class GroupCalls(context: Context, private val db: AppDatabase, private val grou
                 val service = requireNotNull(Speech.service(voice))
                 setup(!secrets.key(Speech.keyAddress(voice, service)).isNullOrBlank(), "请先配置声音平台的 Key")
                 val model = ta.modelFor(heard = true)
-                setup(model.model.isNotBlank() && !secrets.key(model.baseUrl).isNullOrBlank(), "请先为${ta.name}配置模型与 Key")
+                setup(chat.isModelReady(model.baseUrl, model.model),
+                    if (model.baseUrl == CHATGPT_ROUTE) "请先连接 ChatGPT 并授权使用套餐" else "请先为${ta.name}配置模型与 Key")
                 ta.id to voice
             }
             currentCoroutineContext().ensureActive()
@@ -142,15 +146,14 @@ class GroupCalls(context: Context, private val db: AppDatabase, private val grou
                 val paused = focus != CallFocusState.Ready
                 input.held = paused
                 sound.held = paused
-                _state.update { it?.copy(held = paused) }
+                _state.update { it?.copy(held = paused, needsResume = focus == CallFocusState.Lost) }
+                CallService.refresh(context)
                 if (paused) sound.stop()
-                if (focus == CallFocusState.Lost) {
-                    problem("声音已被其他应用接管，通话结束了")
-                    end()
-                } else if (paused) interrupt()
+                if (paused) interrupt()
             }
             // Started from the foreground after the user's permission and confirmation.
             CallService.start(context)
+            currentFocus = focus
             setup(focus.take(), "暂时拿不到声音，请结束其他通话后再试")
             currentCoroutineContext().ensureActive()
             setup(input.start(), "话筒打不开，可能正被别的应用占用")
@@ -240,6 +243,7 @@ class GroupCalls(context: Context, private val db: AppDatabase, private val grou
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
                 mic = null; player = null; callInput = null
+                currentFocus = null
                 runCatching { microphone?.stop() }; runCatching { audio?.release() }; runCatching { focus?.give() }; inputs.close()
                 CallService.stop(context)
                 _level.value = 0f

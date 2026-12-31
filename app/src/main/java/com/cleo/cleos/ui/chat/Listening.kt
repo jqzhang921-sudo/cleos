@@ -70,8 +70,8 @@ internal const val PAUSED_SHOWN_MS = 10 * 60_000L
 
 /**
  * What is playing, at the top of the chat while 一起听歌 is on: the cover as a record, the song,
- * the line being sung, and pause and next without leaving. Tapping the rest opens the
- * player itself. The line moves on by the clock, from where the player last said it was; no one
+ * the line being sung, and pause and next without leaving. Tapping the rest expands the
+ * listening stage, which also links to the original player. The line moves on by the clock, from where the player last said it was; no one
  * is asked every second.
  */
 @Composable

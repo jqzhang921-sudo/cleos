@@ -52,6 +52,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WorldAlbumPhotoEntity::class,
         WorldAlbumLookEntity::class,
         WorldAlbumScheduleEntity::class,
+        SavingsAccountEntity::class,
+        SavingsEntryEntity::class,
+        WalletGiftEntity::class,
+        WalletReceiptNote::class,
         WorldPictureScheduleEntity::class,
         WorldWishEntity::class,
         MessageTranslationEntity::class,
@@ -64,7 +68,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChatVersionEntity::class,
         ChatVersionMessageEntity::class,
     ],
-    version = 73,
+    version = 83,
     exportSchema = true,
     autoMigrations = [
         // 1 -> 2: tool calls on messages (four nullable columns, nothing rewritten).
@@ -163,8 +167,18 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AutoMigration(from = 68, to = 69),
         AutoMigration(from = 69, to = 70),
         AutoMigration(from = 70, to = 71),
-        AutoMigration(from = 71, to = 72),
+        // 71 -> 72 is registered explicitly to avoid rebuilding the parent of messages.
         AutoMigration(from = 72, to = 73),
+        AutoMigration(from = 73, to = 74),
+        AutoMigration(from = 74, to = 75),
+        AutoMigration(from = 75, to = 76),
+        AutoMigration(from = 76, to = 77),
+        AutoMigration(from = 77, to = 78),
+        AutoMigration(from = 78, to = 79),
+        AutoMigration(from = 79, to = 80),
+        AutoMigration(from = 80, to = 81),
+        AutoMigration(from = 81, to = 82),
+        AutoMigration(from = 82, to = 83),
     ],
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -183,6 +197,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun worldSerials(): WorldSerialDao
     abstract fun world(): WorldDao
     abstract fun worldAlbum(): WorldAlbumDao
+    abstract fun savings(): SavingsDao
+    abstract fun wallet(): WalletDao
     abstract fun incomingCalls(): IncomingCallDao
     abstract fun groups(): GroupDao
     abstract fun feed(): FeedDao

@@ -32,12 +32,45 @@ class InstantLetterQaActivity : Activity() {
         check(Build.HARDWARE in setOf("ranchu","goldfish") && applicationInfo.flags and 2 != 0) { "QA only runs on a debuggable emulator" }
         job.launch {
             val result = JSONObject()
-            try { exercise(); result.put("ok",true) }
+            try { if(intent.getBooleanExtra("stationery",false)) stationery() else exercise(); result.put("ok",true) }
             catch (e: Throwable) { result.put("ok",false).put("error",e.stackTraceToString()) }
             result.put("checks",JSONArray(passed)).put("externalModelRequests",0)
             File(filesDir,"instant-letter-qa-result.json").writeText(result.toString(2))
             withContext(Dispatchers.Main) { finish() }
         }
+    }
+
+    private suspend fun stationery() {
+        val c=(application as CleosApp).container
+        val files=LetterAssets(c.images,contentResolver)
+        val jpg=File(cacheDir,"paper-test.jpg")
+        val bmp=android.graphics.Bitmap.createBitmap(512,320,android.graphics.Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(0xffeebbac.toInt())
+        jpg.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG,90,it) }
+        val image=files.pick(Uri.fromFile(jpg))
+        val t=Stationery.pair(EnvelopeThemes.builtIn.first(),Stationery.presets[3]).copy(id="custom-test",finish=Finish(shape="航空",image=image),sheet=Sheet(image=image,grid=true,sign="Cleo"))
+        val bundle=Uri.fromFile(File(cacheDir,"paper-test.json"))
+        files.export(bundle,t)
+        val imported=files.importTheme(bundle)
+        check(imported.id!=t.id && imported.copy(id=t.id)==t)
+        mark("Theme import created a fresh ID and retained both images")
+        val ta=CompanionEntity(id=System.currentTimeMillis(),name="Letter",apiBaseUrl="https://letter.invalid",apiModel="test",createdAt=System.currentTimeMillis())
+        c.db.companions().insert(ta)
+        c.db.conversations().insert(ConversationEntity(ta.id,"test",ta.createdAt,ta.createdAt,ta.id))
+        c.settings.update { it.copy(customEnvelopeThemes=listOf(t),defaultEnvelopeTheme=t.id) }
+        val draft=c.instantLetters.draft(ta.id)
+        c.instantLetters.save(draft.id,ta.id,"Cleo","第一页\n"+"今天想写一封很长很长的信给你。\n".repeat(150)+"尾页")
+        val sent=c.instantLetters.send(draft.id,ta.id,ta.createdAt,ta.id)
+        check(InstantLetterData.theme(c.db.letters().get(draft.id)?.envelope)==t && sent.fresh)
+        c.settings.update { it.copy(customEnvelopeThemes=emptyList(),defaultEnvelopeTheme="ink-white") }
+        mark("Draft and delivery captured the installed style")
+        val zip=Uri.fromFile(File(cacheDir,"stationery.zip"))
+        c.backup.export(zip)
+        check(c.images.file(image).delete())
+        c.backup.restore(zip)
+        check(Stationery.validAsset(c.images.file(image)))
+        check(InstantLetterData.theme(c.db.letters().get(draft.id)?.envelope)==t)
+        mark("Restored both backgrounds from the letter after theme deletion")
     }
 
     private suspend fun exercise() {

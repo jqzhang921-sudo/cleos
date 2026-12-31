@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.chat
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -121,14 +122,14 @@ internal fun GroupMembersDialog(group: ChatGroupEntity, members: List<GroupMembe
                         }
                     }
                 }
-                Text(if (onPick != null) "只请点名的 TA 回复；不选人时轮流请两位接话。" else "共同聊天与工具结果只留在本群。可查天气、读朋友圈、搜图发图、查看已同步的系统日历，以及按要求定闹钟或计时器，跟随设置中的工具开关；私聊和私密日记各自保留。",
+                ExpandableHint(if (onPick != null) "只请点名的 TA 回复；不选人时轮流请两位接话。" else "共同聊天与工具结果只留在本群。可查天气、读朋友圈、搜图发图、查看已同步的系统日历，以及按要求定闹钟或计时器，跟随设置中的工具开关；私聊和私密日记各自保留。",
                     color = palette.contentSecondary, fontSize = 12.sp)
                 if (onPick == null) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("顺势接话", color = palette.content, fontSize = 14.sp)
-                            Text("话题合适时，伙伴可邀请一位还没发言的人。每轮最多多一位，会增加模型用量；@ 点名时不插话。",
+                            ExpandableHint("话题合适时，伙伴可邀请一位还没发言的人。每轮最多多一位，会增加模型用量；@ 点名时不插话。",
                                 color = palette.contentSecondary, fontSize = 12.sp)
                         }
                         Switch(interjections, { interjections = it }, enabled = canManage)

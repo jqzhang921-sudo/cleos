@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.TabScrollColumn
 import com.cleo.cleos.ui.common.systemMotionEnabled
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -256,7 +257,7 @@ fun WorldTab(bottomInset: Dp) {
                         GlassSurface(Modifier.fillMaxWidth(), shape = GlassShape.Rounded(28.dp), contentPadding = PaddingValues(24.dp)) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text(active.empty, color = palette.content, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-                                Text(active.detail, color = palette.contentSecondary, fontSize = 15.sp, lineHeight = 24.sp)
+                                ExpandableHint(active.detail, color = palette.contentSecondary, fontSize = 15.sp, lineHeight = 24.sp)
                             }
                         }
                     }
@@ -327,7 +328,7 @@ private fun WorldOverview(
                 val question = (notes.map { it.createdAt to it.question } + looks.map { it.createdAt to it.question }).filter { it.second.isNotBlank() }.maxByOrNull { it.first }?.second.orEmpty()
                 Text(question.ifBlank { "给还没想完的问题留个位置" }, color = palette.content, fontSize = 16.sp)
                 TextButton(onClick = { onLookup(question) }, enabled = selectedId != null) { Text("继续查阅") }
-                Text(if (notes.isEmpty() && looks.isEmpty() && writings.isEmpty()) "随手写写、阅读或看图后，想法都可以留在随手本里。" else "随手本里留下了 ${writings.size} 篇自由随笔、${notes.size} 条阅读笔记、${looks.size} 条看图记录。", color = palette.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp)
+                ExpandableHint(if (notes.isEmpty() && looks.isEmpty() && writings.isEmpty()) "随手写写、阅读或看图后，想法都可以留在随手本里。" else "随手本里留下了 ${writings.size} 篇自由随笔、${notes.size} 条阅读笔记、${looks.size} 条看图记录。", color = palette.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp)
             }
         }
     }
@@ -385,7 +386,7 @@ private fun SpaceDeck(depth: Boolean, articles: Int, notes: Int, outside: Int, o
                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SpaceArtwork(room, Modifier.fillMaxWidth().weight(1f))
                         Text(room.title, color = palette.content, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
-                        Text(room.description, color = palette.contentSecondary, fontSize = 14.sp, lineHeight = 21.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        ExpandableHint(room.description, fontSize = 14.sp, lineHeight = 21.sp)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(when (room) { WorldSpace.Study -> "$articles 份读物"; WorldSpace.Notebook -> "$notes 条笔记"; WorldSpace.Outside -> "$outside 条摘要"; else -> "为这位 TA 单独选照片" }, color = palette.contentSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
                             Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, tint = palette.accentContent, modifier = Modifier.size(20.dp))

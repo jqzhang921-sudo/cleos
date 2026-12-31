@@ -7,17 +7,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import com.cleo.cleos.AppContainer
 import com.cleo.cleos.ai.ApiEndpoint
+import com.cleo.cleos.ai.CHATGPT_ROUTE
 import com.cleo.cleos.ai.ChatException
 import com.cleo.cleos.data.ApiPreset
 import com.cleo.cleos.data.ApiPresets
 import com.cleo.cleos.data.ModelProfile
 import com.cleo.cleos.data.ModelProfileRules
+import com.cleo.cleos.data.TokenPrice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -79,6 +82,24 @@ class EndpointFields(private val c: AppContainer, private val scope: CoroutineSc
             profileMessage = "已使用「${profile.name}」"
         }
     }
+    internal fun useChatGpt(profileId: String, slug: String) {
+        val id = companionId
+        profileAction {
+            check(!spoken && id > 0 && id == companionId) { "TA 已切换，请重新选择" }
+            val profile = c.chatGptAccount.profiles.first().active
+            check(profile?.id == profileId && profile.hasPlan) { "ChatGPT 登录已变化，请重新选择模型" }
+            val previousUrl = activeUrl
+            val previousModel = activeModel
+            if (ModelProfileRules.valid(previousUrl, previousModel) && !c.secrets.key(previousUrl).isNullOrBlank() &&
+                c.modelProfiles.profiles.first().none { ModelProfileRules.matches(it, previousUrl, previousModel) }
+            ) {
+                c.modelProfiles.save(previousUrl, previousModel, previousModel)
+            }
+            activate(id, CHATGPT_ROUTE, slug)
+            profileMessage = "已给这个 TA 启用 ChatGPT"
+        }
+    }
+
     private suspend fun activate(id: Long, url: String, m: String) {
         c.companions.update(id) { if (spoken) it.copy(spokenApiBaseUrl = url, spokenApiModel = m)
             else it.copy(apiBaseUrl = url, apiModel = m) }
@@ -86,6 +107,10 @@ class EndpointFields(private val c: AppContainer, private val scope: CoroutineSc
     }
     fun discardDraft() { load(activeUrl, activeModel, companionId) }
     fun renameProfile(id: String, name: String) = profileAction { c.modelProfiles.rename(id, name); profileMessage = "名称已修改" }
+    fun setTokenPrice(url: String, model: String, price: TokenPrice?) = profileAction {
+        c.modelProfiles.setTokenPrice(url, model, price)
+        profileMessage = if (price == null) "已移除 Token 单价" else "已保存 Token 单价"
+    }
     fun deleteProfile(profile: ModelProfile) = profileAction {
         c.modelProfiles.delete(profile.id)
         profileMessage = "配置已删除，当前连接和 Key 保留"

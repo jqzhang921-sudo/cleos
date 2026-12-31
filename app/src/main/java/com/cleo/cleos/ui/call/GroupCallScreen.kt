@@ -30,7 +30,11 @@ import kotlinx.coroutines.delay
 internal fun GroupCallScreen(onMinimize: () -> Unit) {
     val c = appContainer()
     val state by c.groupCalls.state.collectAsStateWithLifecycle()
-    val st = state ?: return
+    val current = state ?: return
+    val tas by c.companions.all.collectAsStateWithLifecycle(emptyList())
+    val settings by c.settings.settings.collectAsStateWithLifecycle(null)
+    val profiles = remember(tas, settings?.chatRemarks) { com.cleo.cleos.ui.chat.GroupProfiles(tas, settings) }
+    val st = current.copy(members = current.members.map(profiles::member))
     val palette = LocalGlassPalette.current
     val ended = st.phase == CallPhase.Ended
     val captions = rememberCallCaptions(st.session, st.captions, ended) {
@@ -56,6 +60,17 @@ internal fun GroupCallScreen(onMinimize: () -> Unit) {
         else -> ""
     }
     CallPage(captions = captions, overlay = { wallpaper ->
+        if (!ended && st.needsResume) {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            androidx.compose.material3.Button(
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp),
+                onClick = {
+                    if (!c.groupCalls.resumeAudio()) android.widget.Toast.makeText(
+                        context, "暂时无法恢复，请暂停其他音频再试", android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            ) { androidx.compose.material3.Text("恢复通话声音") }
+        }
         GlassIconButton(Icons.Rounded.KeyboardArrowDown, "收起群通话", onMinimize, wallpaper,
             modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 14.dp, top = 8.dp),
             style = palette.topBar, enabled = !ended, size = 44.dp)
@@ -97,6 +112,7 @@ internal fun GroupCallScreen(onMinimize: () -> Unit) {
                 modifier = Modifier.padding(horizontal = 40.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             st.answeredAt?.let { Text(CallRecords.clock(((st.endedAt ?: now) - it).coerceAtLeast(0)),
                 color = palette.contentSecondary, fontSize = 13.sp) }
+            CompositionLocalProvider(com.cleo.cleos.ui.common.LocalSquareChatAvatars provides (settings?.squareChatAvatars == true)) {
             if (compact && st.members.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 st.members.forEach { member ->
                     Avatar(member.avatar, member.emoji ?: avatarLetter(member.name, "TA"), 38.dp)
@@ -120,6 +136,7 @@ internal fun GroupCallScreen(onMinimize: () -> Unit) {
             }
             Text(status, color = palette.contentSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics { contentDescription = "群通话状态：$status" })
+            }
             st.problem?.let { Text(it, color = palette.error, fontSize = 13.sp) }
             if (captions.visible) {
                 CallCaptionList(captions, st.captions, Modifier.weight(1f))

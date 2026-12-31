@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -73,13 +74,13 @@ internal fun WorldAlbumAutonomy(ta: CompanionEntity, albumRevision: Long, hasPho
                 modifier = Modifier.semantics { contentDescription = "相册自主翻看" },
                 onCheckedChange = { if (it) confirm = true else change(false) })
         }
-        Text("开启后约 15 分钟给第一次机会，之后约每 4 小时一次。TA 从尚未确认看过的照片里挑一张，也可以不看；没有新照片时不请求模型、不消耗次数。与阅读共用每天 ${WorldReading.DAILY} 次机会，失败或停止退回。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
-        Text("仅看你选入这位 TA 相册的照片，或明确关联的手机图集范围。照片、说明会发送到当前模型；手动重看时会带上它对同一张照片最近的少量感想，不带其他照片或其他 TA 的记录。感想只留在相册，不会自动发消息或动态。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+        ExpandableHint("开启后约 15 分钟给第一次机会，之后约每 4 小时一次。TA 从尚未确认看过的照片里挑一张，也可以不看；没有新照片时不请求模型、不消耗次数。与阅读共用每天 ${WorldReading.DAILY} 次机会，失败或停止退回。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+        ExpandableHint("仅看你选入这位 TA 相册的照片，或明确关联的手机图集范围。照片、说明会发送到当前模型；手动重看时会带上它对同一张照片最近的少量感想，不带其他照片或其他 TA 的记录。感想只留在相册，不会自动发消息或动态。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
         schedule?.let { t ->
             val due = Instant.ofEpochMilli(t.nextAt).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("M月d日 HH:mm"))
             Text("下次机会：$due 起，由系统安排，省电或网络可能让它晚一些。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
         }
-        Text("关闭会停止本次并取消后续机会；角色或模型设置变化、恢复备份后，需要重新开启。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+        ExpandableHint("关闭会停止本次并取消后续机会；角色或模型设置变化、恢复备份后，需要重新开启。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
         }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("允许${ta.name.ifBlank { "TA" }}自己翻看相册？") },

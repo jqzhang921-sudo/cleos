@@ -51,6 +51,7 @@ import com.cleo.cleos.glass.GlassShape
 import com.cleo.cleos.glass.GlassSurface
 import com.cleo.cleos.glass.LocalGlassPalette
 import com.cleo.cleos.ui.common.Dates
+import com.cleo.cleos.ui.common.FrostedBottomSheet
 import com.cleo.cleos.ui.common.circularPressFeedback
 import java.time.Instant
 import java.time.LocalDate
@@ -95,6 +96,23 @@ internal object TodoAgenda {
             if (instant.toLocalDate() == day) instant.format(clock)
             else "${Dates.monthDay(instant.toLocalDate())} ${instant.format(clock)}"
         return if (event.end > event.begin) "${part(start)}–${part(end)}" else part(start)
+    }
+
+    fun finishTime(item: AgendaItem, zone: ZoneId): Long? = when (item) {
+        is AgendaItem.Task -> item.todo.dueDay?.let { day ->
+            LocalDate.ofEpochDay(day).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        }
+        is AgendaItem.Event -> {
+            val event = item.event
+            if (event.allDay) {
+                // UTC midnight stores the calendar date. The event ends on that date in local time.
+                val first = Instant.ofEpochMilli(event.begin).atOffset(ZoneOffset.UTC).toLocalDate()
+                val end = Instant.ofEpochMilli(event.end).atOffset(ZoneOffset.UTC).toLocalDate()
+                maxOf(first.plusDays(1), end).atStartOfDay(zone).toInstant().toEpochMilli()
+            } else {
+                maxOf(event.begin, event.end)
+            }
+        }
     }
 
     fun week(day: LocalDate): List<LocalDate> {
@@ -377,12 +395,16 @@ private const val PREVIEW_COUNT = 2
 
 @Composable
 internal fun AgendaRow(
-    item: AgendaItem, day: LocalDate, zone: ZoneId, onToggle: (TodoEntity) -> Unit, onClick: () -> Unit,
+    item: AgendaItem, day: LocalDate, zone: ZoneId, onToggle: (TodoEntity) -> Unit,
+    past: Boolean = false, onClick: () -> Unit,
 ) {
     val palette = LocalGlassPalette.current
     val event = (item as? AgendaItem.Event)?.event
     val task = (item as? AgendaItem.Task)?.todo
-    GlassSurface(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick), style = palette.card,
+    GlassSurface(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)
+        .semantics {
+            if (past && task?.done != true) stateDescription = if (event != null) "已结束" else "已过期"
+        }, style = palette.card,
         shape = GlassShape.Rounded(18.dp), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (task != null) {
@@ -397,8 +419,9 @@ internal fun AgendaRow(
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(item.title, color = palette.content, fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                    textDecoration = if (task?.done == true) TextDecoration.LineThrough else null)
+                Text(item.title, color = if (past) palette.contentSecondary else palette.content,
+                    fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                    textDecoration = if (past || task?.done == true) TextDecoration.LineThrough else null)
                 val detail = if (event != null) listOf(TodoAgenda.time(event, day, zone), event.location)
                     .filter { it.isNotBlank() }.joinToString(" · ") else if (task?.done == true) "待办 · 已完成" else "待办"
                 Text(detail, color = palette.contentSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -414,7 +437,7 @@ internal fun AgendaDaySheet(
     onToggle: (TodoEntity) -> Unit, onOpen: (AgendaItem) -> Unit,
 ) {
     val palette = LocalGlassPalette.current
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    FrostedBottomSheet(onDismissRequest = onDismiss) {
         Text(Dates.full(day), Modifier.padding(start = 24.dp, end = 24.dp, bottom = 6.dp),
             color = palette.content, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp),

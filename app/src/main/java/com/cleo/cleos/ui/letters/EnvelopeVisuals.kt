@@ -1,14 +1,7 @@
 package com.cleo.cleos.ui.letters
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -21,8 +14,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -50,37 +41,9 @@ internal fun Modifier.envelopeTexture(theme: EnvelopeSnapshot): Modifier {
     }
 }
 
-@Composable
-internal fun EnvelopeArtwork(theme: EnvelopeSnapshot, opened: Boolean, modifier: Modifier = Modifier,fold:Float=1f,sealSize:Dp=30.dp) {
-    val ink=Color(theme.envelopeInk)
-    Box(modifier) {
-        Canvas(Modifier.fillMaxSize()) {
-            if(fold<1f) {
-                val paperHeight=size.height*(1f-fold)*.7f
-                drawRoundRect(Color(theme.paper),Offset(size.width*.14f,0f),Size(size.width*.72f,paperHeight),cornerRadius=androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
-            }
-            envelopeDecoration(theme,ink)
-            val flap=Path().apply {
-                moveTo(0f,0f)
-                when(theme.flap) {
-                    "rounded" -> quadraticTo(size.width*.5f,size.height*1.1f,size.width,0f)
-                    "straight" -> { lineTo(size.width*.22f,size.height*.48f);lineTo(size.width*.78f,size.height*.48f);lineTo(size.width,0f) }
-                    else -> { lineTo(size.width/2,size.height*(.18f+.48f*fold));lineTo(size.width,0f) }
-                }
-            }
-            drawPath(flap,ink.copy(alpha=.2f),style=Stroke(1.dp.toPx()))
-            drawLine(ink.copy(alpha=.12f),Offset(0f,size.height),Offset(size.width*.32f,size.height*.46f),1.dp.toPx())
-            drawLine(ink.copy(alpha=.12f),Offset(size.width,size.height),Offset(size.width*.68f,size.height*.46f),1.dp.toPx())
-        }
-        Box(Modifier.align(Alignment.Center).size(sealSize).background(Color(theme.seal),CircleShape),contentAlignment=Alignment.Center) {
-            Text(if(opened) "✓" else theme.sealMark,color=Color(EnvelopeThemes.inkOn(theme.seal)),fontSize=12.sp,lineHeight=14.sp,maxLines=1)
-        }
-    }
-}
-
-private fun DrawScope.envelopeDecoration(theme: EnvelopeSnapshot,ink: Color) {
-    val color=ink.copy(alpha=.18f);val unit=minOf(size.width,size.height)*.14f
-    val x=size.width*.88f;val y=size.height*.24f
+internal fun DrawScope.envelopeDecoration(theme: EnvelopeSnapshot,ink: Color) {
+    val color=androidx.compose.ui.graphics.lerp(ink,Color(theme.seal),.7f).copy(alpha=theme.finish.opacity/100f);val unit=minOf(size.width,size.height)*.12f*theme.finish.scale/100f
+    val x=size.width*theme.finish.x/100f;val y=size.height*theme.finish.y/100f
     fun line(a:Offset,b:Offset)=drawLine(color,a,b,1.dp.toPx())
     fun star(cx:Float,cy:Float,r:Float,points:Int=5) {
         val p=Path()
@@ -104,14 +67,5 @@ private fun DrawScope.envelopeDecoration(theme: EnvelopeSnapshot,ink: Color) {
         "lace" -> repeat(12) { i ->drawCircle(color,unit*.27f,Offset(size.width*i/11,size.height*.13f),style=Stroke(1.dp.toPx())) }
         "aurora" -> repeat(3) { i ->drawPath(Path().apply { moveTo(size.width*.58f,size.height*(.1f+i*.14f));cubicTo(size.width*.7f,-unit,size.width*.76f,size.height,size.width,size.height*.6f) },color.copy(alpha=.10f+i*.04f),style=Stroke(unit*.25f)) }
         "cherries" -> { drawCircle(color,unit*.5f,Offset(x-unit*.6f,y+unit*.6f));drawCircle(color,unit*.5f,Offset(x+unit*.6f,y+unit*.6f));line(Offset(x-unit*.6f,y+unit*.6f),Offset(x,y-unit));line(Offset(x+unit*.6f,y+unit*.6f),Offset(x,y-unit)) }
-    }
-}
-
-internal fun Modifier.letterPaper(theme: EnvelopeSnapshot) = drawBehind {
-    val color=Color(theme.ink).copy(alpha=.07f)
-    val gap=29.dp.toPx()
-    when(theme.paperPattern) {
-        "lined" -> { var y=gap;while(y<size.height) { drawLine(color,Offset(0f,y),Offset(size.width,y),.5.dp.toPx());y+=gap } }
-        "dots" -> { var y=gap*.5f;while(y<size.height) {var x=gap*.5f;while(x<size.width){drawCircle(color,1.dp.toPx(),Offset(x,y));x+=gap};y+=gap} }
     }
 }

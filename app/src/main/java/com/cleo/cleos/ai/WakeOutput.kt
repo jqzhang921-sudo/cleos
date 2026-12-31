@@ -38,7 +38,7 @@ internal object WakeOutput {
     // This catches literal echoes (including rewrapped / repunctuated text), not all paraphrases.
     private val privateFragments by lazy {
         (FreeTopicRules.instruction.lineSequence().toList() +
-            FollowUpRules.instruction.lineSequence().toList() + IncomingCallRules.opening("").lineSequence().filterNot { it.contains("来电话题>") }.toList() + listOf(CONTROL_RULE,
+            FollowUpRules.instruction.lineSequence().toList() + IncomingCallRules.opening("").lineSequence().filterNot { it.contains("来电话题>") }.toList() + listOf(CONTROL_RULE, FreeTopicRules.sharing,
                 "这条不是对方发的，对方看不到。",
                 "用你自己的语气简短打个招呼，接着说你想聊的事或问一个自然的问题，然后给对方说话的机会。",
                 "你之前给自己记了一笔，现在到时候了。",

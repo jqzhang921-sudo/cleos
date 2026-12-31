@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.TabScrollColumn
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -65,7 +66,7 @@ internal fun WorldArticleForm(ta: CompanionEntity, top: Dp, bottom: Dp, backdrop
                     if (document == null) {
                         Icon(Icons.Rounded.UploadFile, null, tint = p.accentContent, modifier = Modifier.size(36.dp))
                         Text("从文件里选一本", color = p.content, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                        Text("PDF · EPUB · TXT · Markdown\n每份最多 20 MB、50 万个字符。先预览，再放进书架。", color = p.contentSecondary, lineHeight = 23.sp)
+                        ExpandableHint("PDF · EPUB · TXT · Markdown\n每份最多 20 MB、50 万个字符。先预览，再放进书架。", color = p.contentSecondary, lineHeight = 23.sp)
                         GlassButton(onClick = { picker.launch(WorldDocumentImport.mimeTypes) }, backdrop = backdrop, enabled = !loading && !saving) { Text("选择文件") }
                     } else {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -73,7 +74,7 @@ internal fun WorldArticleForm(ta: CompanionEntity, top: Dp, bottom: Dp, backdrop
                             TextButton(onClick = { picker.launch(WorldDocumentImport.mimeTypes) }, enabled = !saving) { Text("换一本") }
                         }
                     }
-                    Text("在手机上提取文字，导入不会调用模型。开始阅读时，才把标题、来源和本次片段发给这位 TA 的模型接口。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+                    ExpandableHint("在手机上提取文字，导入不会调用模型。开始阅读时，才把标题、来源和本次片段发给这位 TA 的模型接口。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
                 }
             }
         }
@@ -109,7 +110,7 @@ internal fun WorldArticleForm(ta: CompanionEntity, top: Dp, bottom: Dp, backdrop
         if (document == null && !loading) item {
             TextButton(onClick = onOnline) { Text("从在线文库找读物") }
             TextButton(onClick = { paste = true }) { Text("也可以粘贴一篇短文章") }
-            Text("从 GitHub 等地方下载的书，也可以通过「选择文件」导入。书架保存提取后的文字，原文件请自行保留。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+            ExpandableHint("从 GitHub 等地方下载的书，也可以通过「选择文件」导入。书架保存提取后的文字，原文件请自行保留。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
         }
     }
 }

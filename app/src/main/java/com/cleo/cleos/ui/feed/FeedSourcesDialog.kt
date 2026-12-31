@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.feed
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -54,7 +55,7 @@ internal fun FeedSourcesDialog(onClose: () -> Unit) {
             Column(Modifier.heightIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("想看什么", color = palette.content, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("勾选允许阅读的方向，TA 会按自己的性格和兴趣挑一篇，也可以不分享。所有 TA 共用这份阅读范围。", color = palette.contentSecondary, fontSize = 13.sp, lineHeight = 19.sp)
+                    ExpandableHint("勾选允许阅读的方向，TA 会按自己的性格和兴趣挑一篇，也可以不分享。所有 TA 共用这份阅读范围。", color = palette.contentSecondary, fontSize = 13.sp, lineHeight = 19.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         fun toggle(id: String) {
                             val next = if (id in ids) ids - id else ids + id
@@ -77,7 +78,7 @@ internal fun FeedSourcesDialog(onClose: () -> Unit) {
                     OutlinedTextField(interests, { interests = it.take(300) }, label = { Text("兴趣提示（可留空）") },
                         placeholder = { Text("猫咪趣事、安静的小城、家常菜；留空跟随角色设定") },
                         enabled = loaded && !busy, modifier = Modifier.fillMaxWidth(), maxLines = 4)
-                    Text("部分来源是英文，TA 会用中文分享。阅读的是近期文章标题与摘要，话题会保留来源。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+                    ExpandableHint("部分来源是英文，TA 会用中文分享。阅读的是近期文章标题与摘要，话题会保留来源。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
                     TextButton(onClick = {
                         checking = true
                         message = null
@@ -90,7 +91,7 @@ internal fun FeedSourcesDialog(onClose: () -> Unit) {
                             finally { checking = false }
                         }
                     }, enabled = valid && !busy) { Text(if (checking) "正在检查…" else "检查来源", color = palette.accentContent) }
-                    Text("检查仅联网读取来源；保存后，手动逛逛和已开启的后台资讯都会使用这份选择。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+                    ExpandableHint("检查仅联网读取来源；保存后，手动逛逛和已开启的后台资讯都会使用这份选择。", color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
                     if (loaded && !valid) Text(if (ids.isEmpty()) "至少选一个想看的方向" else "请填写有效的 https:// 订阅地址", color = palette.error, fontSize = 12.sp)
                     message?.let { Text(it, color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp) }
                 }

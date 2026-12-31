@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.TabScrollColumn
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -60,10 +61,10 @@ internal fun WorldJourney(ta: CompanionEntity?, articles: List<WorldArticleEntit
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(topic?.title ?: "随意漫游", color = p.content, fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
-                    Text(if (topic == null) "串起${name}已保存的公开见闻。图文来自资料，TA 的感想单独留下。" else
+                    ExpandableHint(if (topic == null) "串起${name}已保存的公开见闻。图文来自资料，TA 的感想单独留下。" else
                         "已保存的${WorldJourneyTopics.kinds[topic.kind] ?: "主题"}专题 · ${chapters.size} 则见闻；TA 已读完 ${chapters.count { WorldOutsideCardData.from(ta?.id, it.article, emptyList())?.reading == WorldOutsideCardData.Reading.Complete }} 份摘要。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp)
                     Text("只浏览本地图文，不会自动搜索或请求模型。", color = p.contentSecondary, fontSize = 11.sp, lineHeight = 18.sp)
-                    if (chapters.any { chapter -> chapter.thoughts.any { it.question.isNotBlank() } }) Text("笔记中的问题按原记录保留，未自动判断是否已找到答案；可以沿问题继续查阅。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+                    if (chapters.any { chapter -> chapter.thoughts.any { it.question.isNotBlank() } }) ExpandableHint("笔记中的问题按原记录保留，未自动判断是否已找到答案；可以沿问题继续查阅。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
                     if (topic == null && articles.count { it.companionId == ta?.id && it.space == "outside" } > WorldJourneyData.LIMIT)
                         Text("这里展示最近 ${WorldJourneyData.LIMIT} 则，全部见闻仍在窗外。", color = p.contentSecondary, fontSize = 11.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

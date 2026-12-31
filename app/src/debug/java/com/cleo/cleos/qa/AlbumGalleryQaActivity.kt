@@ -2,11 +2,13 @@ package com.cleo.cleos.qa
 
 import android.content.ContentValues
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.room.Room
 import com.cleo.cleos.ai.*
@@ -105,6 +107,11 @@ class AlbumGalleryQaActivity : ComponentActivity() {
         val library = WorldLibrary(db,secrets,WorldReader(ChatClient(http,diagnostic={})),scope,{false},
             albumPixels={images.dataUrl(it.file,960)},galleryCandidates={gallery.candidates(it)},albumAutomaticAccess={gallery.automaticAllowed(it)})
         suspend fun resetQuota() { db.world().put(WorldReadingStateEntity(owner.id,LocalDate.now().toEpochDay(),0)) }
+        fun chatAlbum() = ChatAlbum(owner, ChatAlbumRequest(look = true, send = false,
+            question = "看看关联图集里最新那张", linkedOnly = true), db, album, images, gallery::automaticAllowed, gallery)
+        val list = ToolCall("list", "shared_album", """{"action":"list"}""")
+        val lookFirst = ToolCall("look", "shared_album", """{"action":"look","id":-1}""")
+        val noReading: suspend (String, String) -> String = { _, _ -> error("No image should have been sent to vision") }
         try {
             check(secrets.key(base)==null); secrets.setKey(base,"SYNTHETIC_ONLY")
             db.companions().insert(owner); db.companions().insert(other)
@@ -118,6 +125,8 @@ class AlbumGalleryQaActivity : ComponentActivity() {
             checks += "real MediaStore bucket filtering; linking copies/uploads nothing and is isolated per TA"
             addPhoto("Selected",Color.GREEN)
             check(gallery.candidates(owner).size==1)
+            check(gallery.chatPhotos(owner).single().source.key == source.key && gallery.chatPhotos(other).isEmpty())
+            check(gallery.chatPhotos(owner.copy(createdAt = 2)).isEmpty())
             checks += "snapshot association excludes later photos"
             library.browseAlbumInBackground(owner.id,owner.createdAt) { true }
             val saved = db.worldAlbum().photos(owner.id).single()
@@ -131,12 +140,32 @@ class AlbumGalleryQaActivity : ComponentActivity() {
             checks += "association and source provenance survive process-level repository recreation"
             gallery.bind(owner,target,true)
             check(gallery.candidates(owner).size==1)
+            val chat = chatAlbum()
+            val savedBefore = db.worldAlbum().photos(owner.id)
+            val filesBefore = images.dir.list().orEmpty().toSet()
+            val listing = chat.run(list, canAttach = false, noReading)
+            check(listing.note == "打开了关联图集" && listing.result.contains("#-1") && listing.result.contains("#-2") &&
+                !listing.result.contains("#-3") && listing.result.contains("已关联的手机图集") && !listing.result.contains("data:image"))
+            val looked = chat.run(lookFirst, canAttach = false) { caption, pixels ->
+                check(caption.contains("Selected"))
+                val jpeg = Base64.decode(pixels.substringAfter(','), Base64.DEFAULT)
+                val bitmap = checkNotNull(BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size))
+                val pixel = try { bitmap.getPixel(0, 0) } finally { bitmap.recycle() }
+                check(Color.green(pixel) > 220 && Color.red(pixel) < 30 && Color.blue(pixel) < 30)
+                "看到了最新的绿色测试照片"
+            }
+            check(looked.note == "看了关联图集的一张照片" && looked.result.contains("看到了最新的绿色测试照片"))
+            check(db.worldAlbum().photos(owner.id) == savedBefore && images.dir.list().orEmpty().toSet() == filesBefore)
+            checks += "chat lists only authorized linked photos and reads the newest real pixels without adding a shared copy"
             decline = true; resetQuota(); library.browseAlbumInBackground(owner.id,owner.createdAt) { true }
             check(requests.size==3 && db.worldAlbum().photos(owner.id).size==1)
             decline = false
             checks += "explicit future consent offers new photos; model decline sends no image and creates no copy"
             val stale = gallery.candidates(owner).single()
+            val staleChat = chatAlbum()
+            check(staleChat.run(list, canAttach = false, noReading).result.contains("#-1"))
             gallery.unlink(owner)
+            check(staleChat.run(lookFirst, canAttach = false, noReading).result.contains("授权或照片已变化"))
             check(!gallery.automaticAllowed(saved) && gallery.candidates(owner).isEmpty())
             check(runCatching { stale.materialize!!.invoke() }.isFailure)
             check(db.worldAlbum().looks(owner.id).size==1 && real.present(source))

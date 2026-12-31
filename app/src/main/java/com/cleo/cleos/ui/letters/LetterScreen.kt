@@ -164,7 +164,7 @@ fun LetterScreen(id: Long, onBack: () -> Unit) {
             AlertDialog(onDismissRequest = onBack, title = { Text("这封信已不存在") }, confirmButton = { TextButton(onClick=onBack) { Text("返回") } })
             return
         }
-        if (letter.sourceType == LetterEntity.INSTANT) {
+        if (letter.sourceType == LetterEntity.INSTANT || letter.author == LetterEntity.AUTHOR_AI) {
             InstantLetterDialog(letter.companionId, letterId = id, onDismiss = onBack)
             return
         }

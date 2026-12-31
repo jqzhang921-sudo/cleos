@@ -36,6 +36,7 @@ object WakeActivityText {
     fun source(value: String) = when (value) {
         W.FREE -> "想找你聊"
         W.FEED -> "主动逛朋友圈"
+        "coach_end" -> "监督到期"
         W.FOLLOW_UP -> "还有句话"
         W.MORNING -> "早安招呼"
         W.NIGHT -> "睡前招呼"
@@ -43,7 +44,7 @@ object WakeActivityText {
     }
     fun status(w: W): String = if (feedContention(w)) "已有任务，本次让路" else when (w.status) {
         W.RUNNING -> w.phase
-        W.ACTED -> "已更新朋友圈"
+        W.ACTED -> if (w.source == W.FREE) "已完成自主活动" else "已更新朋友圈"
         "call_invited" -> "已邀请语音通话"
         W.SENT -> "已发送 ${w.sent} 条消息"
         W.QUIET -> "选择保持安静"

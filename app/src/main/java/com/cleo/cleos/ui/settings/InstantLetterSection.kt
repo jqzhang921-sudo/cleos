@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.settings
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.Text
@@ -37,7 +38,7 @@ internal fun InstantLetterSection(vm: SettingsViewModel) {
             else -> "默认只在你明确请 TA 写信时寄出；也可以在聊天「＋」里点击「请 TA 写信」。请求不受自动写信冷却限制，同一轮只寄一封。"
         }, color = color, fontSize = 12.sp, lineHeight = 18.sp)
         if (ToolGroup.Letters !in settings.tools) Text("工具权限中的信件功能目前关闭；开启后 TA 才能即时写信。", color=color,fontSize=12.sp)
-        Text("信封沿用你的默认主题，寄出后样式固定。即时信也会保存在「和 TA 的信」里。",color=color,fontSize=12.sp,lineHeight=18.sp)
+        ExpandableHint("信封沿用你的默认主题，寄出后样式固定。即时信也会保存在「和 TA 的信」里。",color=color,fontSize=12.sp,lineHeight=18.sp)
         TextButton(onClick={themes=true}) {Text("信封主题与默认样式")}
     }
 }

@@ -76,6 +76,8 @@ interface GroupDao {
     @Query("SELECT * FROM chat_groups WHERE id = :id") fun observeGroup(id: Long): Flow<ChatGroupEntity?>
     @Query("SELECT * FROM group_members WHERE groupId = :id ORDER BY position") fun observeMembers(id: Long): Flow<List<GroupMemberEntity>>
     @Query("SELECT * FROM group_messages WHERE groupId = :id ORDER BY id") fun observeMessages(id: Long): Flow<List<GroupMessageEntity>>
+    @Query("SELECT * FROM group_messages WHERE role = 'assistant' AND status = 'sent' AND error IS NULL AND createdAt >= :since ORDER BY id")
+    fun observeNewAssistantMessages(since: Long): Flow<List<GroupMessageEntity>>
     @Query("SELECT * FROM group_turns WHERE groupId = :id ORDER BY id") fun observeTurns(id: Long): Flow<List<GroupTurnEntity>>
     @Query("SELECT * FROM chat_groups WHERE id = :id") suspend fun group(id: Long): ChatGroupEntity?
     @Query("SELECT * FROM group_members WHERE groupId = :id ORDER BY position") suspend fun members(id: Long): List<GroupMemberEntity>

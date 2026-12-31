@@ -15,7 +15,7 @@ import java.time.ZoneId
 class MemoryHistory(private val messages: MessageDao, private val conversations: ConversationDao,
     private val zone: () -> ZoneId = ZoneId::systemDefault) {
     suspend fun owns(owner: Long, conversation: Long) = owner > 0 && conversation > 0 &&
-        conversations.get(conversation)?.companionId == owner
+        conversations.get(conversation)?.let { it.companionId == owner && !it.roleplay } == true
 
     suspend fun anchor(owner: Long, conversation: Long, args: JsonObject): MemoryTrace? {
         if (!owns(owner, conversation)) throw ToolFailure("记忆只能在这位 TA 自己的私聊中记录。", "没有当前私聊")
@@ -31,7 +31,7 @@ class MemoryHistory(private val messages: MessageDao, private val conversations:
         } }
     }
 
-    suspend fun source(owner: Long, trace: MemoryTrace): MessageEntity? = messages.recallMessage(owner, trace.messageId)
+    suspend fun source(owner: Long, trace: MemoryTrace): MessageEntity? = messages.recallMessage(owner, trace.messageId, includeStory = true)
         ?.takeIf { it.conversationId == trace.conversationId }
 
     suspend fun read(args: JsonObject, owner: Long, conversation: Long): ToolOutcome {

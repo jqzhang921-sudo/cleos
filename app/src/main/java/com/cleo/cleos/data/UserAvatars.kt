@@ -13,5 +13,5 @@ object UserAvatars {
     }
     fun target(ta: CompanionEntity)=Target(ta.id,ta.createdAt,ta.userAvatar)
     fun settingsFiles(s: AppSettings) = (s.bubblePresets.flatMap { it.decoration.imageFiles() } +
-        s.bubbleDecoration.imageFiles() + listOfNotNull(s.wallpaper,s.feedCover,s.userAvatar)).toSet()
+        s.bubbleDecoration.imageFiles() + listOfNotNull(s.wallpaper,s.feedCover,s.feedBackground,s.userAvatar)).toSet()
 }

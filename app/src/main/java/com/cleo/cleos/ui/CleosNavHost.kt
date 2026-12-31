@@ -3,6 +3,10 @@ package com.cleo.cleos.ui
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -25,6 +29,7 @@ import com.cleo.cleos.Opening
 import com.cleo.cleos.ai.CallPhase
 import com.cleo.cleos.ui.call.CallScreen
 import com.cleo.cleos.ui.call.GroupCallOngoing
+import com.cleo.cleos.ui.call.PrivateCallOngoing
 import com.cleo.cleos.ui.chat.ConversationsScreen
 import com.cleo.cleos.ui.common.appContainer
 import com.cleo.cleos.ui.chat.SearchScreen
@@ -72,6 +77,9 @@ data class GroupRoute(val id: Long)
 @Serializable
 object SearchRoute
 
+@Serializable
+object ResultChatRoute
+
 /** id 0 means a new entry; [secret] says whether a new one starts locked. */
 @Serializable
 data class DiaryRoute(val id: Long, val secret: Boolean = false, val initialDay: Long? = null)
@@ -94,6 +102,15 @@ object MemoryChangesRoute
 
 @Serializable
 object FavoritesRoute
+
+@Serializable
+object SavedCreationsRoute
+
+@Serializable
+data class SavingsRoute(val owner: Long)
+
+@Serializable
+data class WalletReceiptRoute(val owner: Long? = null)
 
 @Serializable
 data class FavoriteRoute(val id: Long)
@@ -164,10 +181,10 @@ fun CleosNavHost() {
     }
     // A user hang-up leaves immediately; the application-owned job still finishes saving and
     // releasing audio. Unexpected endings keep their existing short error/status display.
-    val calling = if (groupCall != null) !groupMinimized && groupCall?.hangUpRequested != true else call != null
+    val calling = if (groupCall != null) !groupMinimized && groupCall?.hangUpRequested != true else call?.minimized == false
     val entry by nav.currentBackStackEntryAsState()
     LaunchedEffect(calling, entry) {
-        val here = entry ?: return@LaunchedEffect
+        val here = nav.currentBackStackEntry ?: return@LaunchedEffect
         val onCall = here.destination.hasRoute<CallRoute>()
         if (calling && !onCall) {
             if (groupCall != null) c.toolDiagnostics.record("event=group_call_ui route=group_call result=opening_page")
@@ -211,18 +228,32 @@ fun CleosNavHost() {
                 onOpenLetters = { nav.go(LettersRoute) },
                 onOpenMemory = { nav.go(MemoryRoute) },
                 onOpenFavorites = { nav.go(FavoritesRoute) },
+                onOpenCreations = { nav.go(SavedCreationsRoute) },
+                onOpenSavings = { nav.go(SavingsRoute(it)) },
+                onOpenWalletReceipt = { nav.go(WalletReceiptRoute()) },
             )
             }
         }
         composable<FeedRoute> { com.cleo.cleos.ui.feed.FeedScreen(onBack = nav::back, onOpenImage = { nav.go(ImageRoute(it)) }) }
         composable<LettersRoute> { LettersScreen(onBack = nav::back, onOpen = { nav.go(LetterRoute(it)) }) }
         composable<LetterRoute> { entry -> LetterScreen(entry.toRoute<LetterRoute>().id, onBack = nav::back) }
+        composable<SavedCreationsRoute> {
+            com.cleo.cleos.ui.favorites.FavoritesScreen(onBack = nav::back, onOpen = { nav.go(FavoriteRoute(it)) }, worksOnly = true)
+        }
         composable<FavoritesRoute> {
             com.cleo.cleos.ui.favorites.FavoritesScreen(onBack = nav::back, onOpen = { nav.go(FavoriteRoute(it)) })
         }
+        composable<SavingsRoute> { entry ->
+            val owner = entry.toRoute<SavingsRoute>().owner
+            com.cleo.cleos.ui.savings.SavingsScreen(owner, onBack = nav::back,
+                onOpenReceipt = { nav.go(WalletReceiptRoute(owner)) })
+        }
+        composable<WalletReceiptRoute> { entry ->
+            com.cleo.cleos.ui.savings.WalletReceiptScreen(entry.toRoute<WalletReceiptRoute>().owner, nav::back)
+        }
         composable<FavoriteRoute> { entry ->
             com.cleo.cleos.ui.favorites.FavoriteScreen(entry.toRoute<FavoriteRoute>().id, onBack = nav::back,
-                onFound = { nav.popBackStack(MainRoute, inclusive = false) }, onImage = { nav.go(ImageRoute(it)) })
+                onFound = { nav.go(ResultChatRoute) }, onImage = { nav.go(ImageRoute(it)) })
         }
         composable<MemoryRoute> { MemoryScreen(onBack = nav::back, onOpen = { nav.go(MemoryEditRoute(it)) }, onSearch = { nav.go(SearchRoute) }, onChanges = { nav.go(MemoryChangesRoute) }) }
         composable<MemoryChangesRoute> { com.cleo.cleos.ui.memory.MemoryChangesScreen(nav::back) { nav.go(MemoryEditRoute(it)) } }
@@ -248,7 +279,21 @@ fun CleosNavHost() {
         composable<ConversationsRoute> { ConversationsScreen(onBack = nav::back, onSearch = { nav.go(SearchRoute) }, onGroup = { nav.go(GroupRoute(it)) }) }
         composable<GroupRoute> { entry -> com.cleo.cleos.ui.chat.GroupChatScreen(entry.toRoute<GroupRoute>().id, nav::back, onOpenImage = { nav.go(ImageRoute(it)) }) }
         // A result opens in the chat: back past the conversation list too.
-        composable<SearchRoute> { SearchScreen(onBack = nav::back, onFound = { nav.popBackStack(MainRoute, inclusive = false) }) }
+        composable<SearchRoute> { SearchScreen(onBack = nav::back, onFound = { nav.go(ResultChatRoute) }) }
+        // Keep the originating search or favorite on the back stack. Notifications still go to Main.
+        composable<ResultChatRoute> {
+            com.cleo.cleos.ui.chat.ChatTab(
+                bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp,
+                onOpenSettings = { nav.go(SettingsRoute()) },
+                onOpenSettingsPage = { nav.go(SettingsRoute(it.name)) },
+                onOpenConversations = { nav.go(ConversationsRoute) },
+                onOpenFeed = { nav.go(FeedRoute) },
+                onOpenImage = { nav.go(ImageRoute(it)) },
+                onOpenCreations = { nav.go(SavedCreationsRoute) },
+                onOpenSavings = { nav.go(SavingsRoute(it)) },
+                onReturnToResults = nav::back,
+            )
+        }
         composable<DiaryRoute> { entry ->
             val route = entry.toRoute<DiaryRoute>()
             DiaryEditorScreen(
@@ -260,9 +305,10 @@ fun CleosNavHost() {
             )
         }
         composable<ImageRoute> { entry -> ImageViewerScreen(entry.toRoute<ImageRoute>().file, onBack = nav::back) }
-        composable<CallRoute> { CallScreen(onMinimizeGroup = c::minimizeGroupCall) }
+        composable<CallRoute> { CallScreen(onMinimize = c::minimizePrivateCall, onMinimizeGroup = c::minimizeGroupCall) }
     }
     if (showOngoing) GroupCallOngoing(requireNotNull(groupCall), c::showCall)
+    call?.takeIf { it.minimized && it.phase != CallPhase.Ended }?.let { PrivateCallOngoing(it, c::showCall) }
     com.cleo.cleos.ui.call.IncomingCallPrompt()
     }
 }

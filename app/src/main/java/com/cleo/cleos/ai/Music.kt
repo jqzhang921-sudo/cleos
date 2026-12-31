@@ -42,6 +42,7 @@ data class NowPlaying(
     val speed: Float = 1f,
     val art: Bitmap? = null,
     val words: List<LyricLine>? = null,
+    val seekable: Boolean = false,
 ) {
     fun position(now: Long): Long {
         val p = if (playing) positionMs + ((now - at) * speed).toLong() else positionMs
@@ -51,6 +52,8 @@ data class NowPlaying(
     /** Which song: the same title and artist in another length is another recording. */
     val song: String get() = "$title|$artist|${durationMs / 1000}"
 }
+
+fun NowPlaying.sharedSong(time: Long) = com.cleo.cleos.data.SharedSong(title, artist, durationMs, player, time)
 
 enum class MusicAction { Pause, Play, Next, Previous }
 
@@ -183,6 +186,16 @@ class PhoneMusic(private val context: Context) : MusicSource {
     private fun seen(): List<Seen> = controllers().mapNotNull { runCatching { Seen(it) }.getOrNull() }
 
     override fun now(): NowPlaying? = pick(seen())?.let(::describe)
+
+    fun seek(track: NowPlaying, position: Long, resume: Boolean = false): Boolean {
+        val selected = pick(seen()) ?: return false
+        val current = describe(selected) ?: return false
+        if (!current.seekable || current.durationMs <= 0 || current.player != track.player || current.song != track.song) return false
+        val controls = selected.controller.transportControls
+        controls.seekTo(position.coerceIn(0, current.durationMs))
+        if (resume && !current.playing) controls.play()
+        return true
+    }
 
     override fun control(action: MusicAction) {
         val c = pick(seen())?.controller ?: throw ToolFailure("对方手机上现在没有在放的音乐。", "没在放歌")
@@ -346,6 +359,7 @@ class PhoneMusic(private val context: Context) : MusicSource {
             speed = state?.playbackSpeed?.takeIf { it > 0f } ?: 1f,
             art = m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: m.getBitmap(MediaMetadata.METADATA_KEY_ART)
                 ?: m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON),
+            seekable = ((state?.actions ?: 0L) and PlaybackState.ACTION_SEEK_TO) != 0L,
             words = own?.words ?: if (own?.noWords == true) emptyList() else null,
         )
     }

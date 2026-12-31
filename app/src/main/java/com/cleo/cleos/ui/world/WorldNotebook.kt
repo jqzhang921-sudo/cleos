@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.SlidingCapsuleTabs
 import com.cleo.cleos.ui.common.systemMotionEnabled
 
@@ -190,7 +191,7 @@ internal fun WorldNotebook(writings: List<WorldWritingEntity>, writingOptions: B
         } }
         if (filtered.isEmpty() && (bookId > 0 || matchingBooks.isEmpty())) item(key = "empty") { WorldPanel {
             Text(if (!libraryReady || bookId > 0 && book == null) "正在打开随手本…" else if (bookId > 0 && scopeEntries.isEmpty()) "这本还没有章节" else if (entries.isEmpty()) "本子里还没有笔记" else "没有找到这几句话", color = p.content, fontSize = 18.sp)
-            Text(if (entries.isEmpty()) "TA 可以随手写写，或在阅读和看图后留下想法。相册的私人感想仍留在相册。" else "试试其他关键词，或切回全部记录。",
+            ExpandableHint(if (entries.isEmpty()) "TA 可以随手写写，或在阅读和看图后留下想法。相册的私人感想仍留在相册。" else "试试其他关键词，或切回全部记录。",
                 color = p.contentSecondary, lineHeight = 23.sp)
         } }
         filtered.forEachIndexed { index, n ->

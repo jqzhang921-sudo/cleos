@@ -2,6 +2,7 @@ package com.cleo.cleos.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,6 +45,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.cleo.cleos.AppContainer
 import com.cleo.cleos.data.LoreKeys
+import com.cleo.cleos.data.LoreCondition
+import com.cleo.cleos.data.LoreTrigger
 import com.cleo.cleos.data.db.LoreEntity
 import com.cleo.cleos.glass.GlassIconButton
 import com.cleo.cleos.glass.GlassShape
@@ -70,6 +73,9 @@ class LoreEditViewModel(private val c: AppContainer, startId: Long) : ViewModel(
     var keys by mutableStateOf("")
     var content by mutableStateOf("")
     var enabled by mutableStateOf(true)
+    var constant by mutableStateOf(false)
+    var secondary by mutableStateOf("")
+    var condition by mutableStateOf<LoreCondition?>(null)
     var loaded by mutableStateOf(false)
         private set
     private var original: LoreEntity? = null
@@ -89,6 +95,10 @@ class LoreEditViewModel(private val c: AppContainer, startId: Long) : ViewModel(
                 keys = LoreKeys.line(LoreKeys.decode(e.keys))
                 content = e.content
                 enabled = e.enabled
+                val trigger = LoreTrigger.decode(e.activation)
+                constant = trigger.constant
+                secondary = LoreKeys.line(trigger.secondary)
+                condition = trigger.condition
             }
             loaded = true
         }
@@ -111,6 +121,14 @@ class LoreEditViewModel(private val c: AppContainer, startId: Long) : ViewModel(
         val b = book.trim().take(BOOK_MAX)
         val k = LoreKeys.encode(LoreKeys.parse(keys))
         val on = enabled
+        val priorTrigger = LoreTrigger.decode(o?.activation)
+        val trigger = priorTrigger.copy(
+            constant = constant,
+            secondary = LoreKeys.parse(secondary).take(80),
+            condition = condition,
+            literalKeys = priorTrigger.literalKeys || (o != null && k != o.keys),
+        )
+        val activation = if (trigger == LoreTrigger.DEFAULT && o?.activation == null) null else trigger.encode()
         c.appScope.launch {
             val now = System.currentTimeMillis()
             if (o == null) {
@@ -125,10 +143,11 @@ class LoreEditViewModel(private val c: AppContainer, startId: Long) : ViewModel(
                         source = LoreEntity.SOURCE_ME,
                         createdAt = now,
                         updatedAt = now,
+                        activation = activation,
                     ),
                 )
             } else {
-                val next = o.copy(book = b, title = t, keys = k, content = body.take(CONTENT_MAX), enabled = on)
+                val next = o.copy(book = b, title = t, keys = k, content = body.take(CONTENT_MAX), enabled = on, activation = activation)
                 if (next != o) c.db.lore().update(next.copy(updatedAt = now))
             }
         }
@@ -187,14 +206,29 @@ fun LoreEditScreen(id: Long, onBack: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Field("哪本书", vm.book, onChange = { vm.book = it.take(60) })
                     Field("标题", vm.title, onChange = { vm.title = it.take(60) })
-                    Field("关键词（用、隔开）", vm.keys, onChange = { vm.keys = it })
+                    Field("主关键词（用、隔开）", vm.keys, onChange = { vm.keys = it })
                     Text(
-                        "聊天里说到这些词，$ta 才可能查到这条；没写关键词，就只有标题被说到时才查得到。" +
-                            "关键词最多 ${LoreKeys.KEY_MAX} 个。",
+                        "本会话开启自动带入后，近期消息命中主词时会参考这条。每个关键词最多 ${LoreKeys.KEY_MAX} 字。",
                         color = palette.contentSecondary,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                     )
+                    Row(Modifier.fillMaxWidth().toggleable(vm.constant, role = Role.Switch, onValueChange = { vm.constant = it }),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("常驻", modifier = Modifier.weight(1f), color = palette.content)
+                        Switch(vm.constant, onCheckedChange = null, colors = glassSwitchColors())
+                    }
+                    if (!vm.constant) {
+                        Field("辅助词（用、隔开）", vm.secondary, onChange = { vm.secondary = it })
+                        if (vm.secondary.isNotBlank()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Chip("不限辅助词", selected = vm.condition == null) { vm.condition = null }
+                                LoreCondition.entries.forEach { option ->
+                                    Chip(option.label, selected = vm.condition == option) { vm.condition = option }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             GlassSurface(
@@ -230,8 +264,8 @@ fun LoreEditScreen(id: Long, onBack: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("查得到", color = palette.content, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Text("关掉只是 $ta 查不到这条，内容还在。", color = palette.contentSecondary, fontSize = 12.sp)
+                        Text("启用这条设定", color = palette.content, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("开启后可参与自动触发，也可以让 $ta 主动查阅。", color = palette.contentSecondary, fontSize = 12.sp)
                     }
                     Spacer(Modifier.width(12.dp))
                     Switch(checked = vm.enabled, onCheckedChange = null, colors = glassSwitchColors())

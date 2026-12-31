@@ -26,6 +26,23 @@ class ModelProfilesTest {
         assertEquals(first.single().id, again.single().id)
         assertEquals("我选的模型", again.single().name)
     }
+    @Test fun priceStaysWithTheMatchingConnectionAfterSavingAgain() = runBlocking {
+        val raw = MutableStateFlow<String?>(null)
+        val store = ModelProfiles({ raw }, { raw.value = it })
+        val first = "https://one.example/v1"
+        val other = "https://two.example/v1"
+        val price = TokenPrice(TokenCurrency.CNY, "2", "4")
+        store.setTokenPrice(first, "a", price)
+        store.save(other, "a", "同名模型")
+        store.save(first, "a", "更新名称")
+        val updated = ModelProfiles({ raw }, { raw.value = it }).profiles.first()
+        assertEquals(price, updated.first { it.baseUrl == first }.tokenPrice)
+        assertNull(updated.first { it.baseUrl == other }.tokenPrice)
+        assertEquals(TokenCosts.endpointKey(first), TokenCosts.endpointKey("$first/chat/completions"))
+        assertNotEquals(TokenCosts.endpointKey(first), TokenCosts.endpointKey(other))
+        store.setTokenPrice(first, "a", null)
+        assertNull(store.profiles.first().first { it.baseUrl == first }.tokenPrice)
+    }
     @Test fun renameDeleteAndConcurrentSavesPreserveOtherProfiles() = runBlocking {
         val raw = MutableStateFlow<String?>(null)
         val store = ModelProfiles({ raw }, { raw.value = it })

@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.settings
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,8 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,9 +17,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -29,7 +26,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,15 +34,12 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
@@ -217,24 +210,12 @@ fun McpEditScreen(id: String, onBack: () -> Unit) {
                 )
             }
             Card {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .toggleable(value = vm.askFirst, interactionSource = null, indication = null, role = Role.Switch, onValueChange = { vm.askFirst = it }),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("调用前先问我", color = palette.content, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            "TA 每次要用这个服务的工具，先在聊天里弹一张卡片问你。服务自己标了「只读」的查询工具不问。能下单、叫车、付钱的服务，一直开着。",
-                            color = palette.contentSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(checked = vm.askFirst, onCheckedChange = null, colors = glassSwitchColors())
-                }
+                ExplainedSwitch(
+                    title = "调用前先问我",
+                    line = "需要确认的工具会先在聊天里问你",
+                    full = "TA 每次要用这个服务的工具，先在聊天里弹一张卡片问你。服务自己标了「只读」的查询工具不问。能下单、叫车、付钱的服务，一直开着。",
+                    checked = vm.askFirst,
+                ) { vm.askFirst = it }
                 if (vm.allowed.isNotEmpty()) {
                     Text("说过「以后都允许」的工具，点一下改回每次都问：", color = palette.contentSecondary, fontSize = 12.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -249,7 +230,7 @@ fun McpEditScreen(id: String, onBack: () -> Unit) {
                     Column {
                         Text(t.title + if (t.readOnly) "（只读）" else "", color = palette.content, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                         if (t.description.isNotBlank()) {
-                            Text(t.description, color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            ExpandableHint(t.description, lineHeight = 17.sp)
                         }
                     }
                 }

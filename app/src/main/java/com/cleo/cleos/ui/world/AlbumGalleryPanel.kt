@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -79,7 +80,7 @@ internal fun AlbumGalleryPanel(ta: CompanionEntity, savedCount: Int) {
             it.includeFuture -> "包含以后新增照片"
             else -> "仅关联时可访问的照片"
         } } ?: "为${ta.name.ifBlank { "TA" }}指定一个图集，不用逐张添加。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp)
-        if (link != null) Text("下次自主翻看时，只从授权范围里挑一张；也可以暂时不看。关联本身不会开启自主翻看。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+        if (link != null) ExpandableHint("在私聊里请 TA 看关联图集时，可以从授权范围内挑一张来识图。你也可以单独开启自主翻看。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
         if (savedCount >= WorldAlbumData.MAX_PHOTOS) Text("已保存 ${WorldAlbumData.MAX_PHOTOS} 张照片，请先整理一些，再接收图集中的新照片。", color = p.contentSecondary, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { explain = true }, enabled = !busy) { Text(if (busy) "正在读取…" else if (link == null) "选择手机图集" else "重新关联") }
@@ -92,7 +93,7 @@ internal fun AlbumGalleryPanel(ta: CompanionEntity, savedCount: Int) {
         }) { Text("打开系统权限设置") }
     }
     if (explain) AlertDialog(onDismissRequest = { explain = false }, title = { Text("选择可看的手机图集") },
-        text = { Text("系统照片权限可能覆盖多个图集；Cleos 只按你接下来为这位 TA 选择的图集读取。你也可以在系统弹窗中只允许部分照片。\n\n先读取图集名称与照片日期，不会批量上传。自主翻看开启后，TA 选中时才保存并发送这一张照片。只支持系统提供的本地图集，云端或私密图集可能不会显示。", modifier = Modifier.verticalScroll(rememberScrollState())) },
+        text = { Text("系统照片权限可能覆盖多个图集。Cleos 只按你为这位 TA 选的本地图集读取，你也可以在系统弹窗中只允许部分照片。\n\n在私聊里请 TA 看关联图集时，选中的一张会发给识图所用的模型；照片留在手机图集。开启自主翻看后，TA 选中的照片还会保存到共享相册。", modifier = Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(onClick = { explain = false; if (repo.media.access() == GalleryAccess.None) request() else load() }) { Text("继续选择") } },
         dismissButton = { TextButton(onClick = { explain = false }) { Text("取消") } })
     albums?.let { rows -> AlertDialog(onDismissRequest = { albums = null }, title = { Text("为${ta.name.ifBlank { "TA" }}选择图集") },
@@ -121,7 +122,7 @@ internal fun AlbumGalleryPanel(ta: CompanionEntity, savedCount: Int) {
             finally { busy = false }
         } }) { Text("确认关联") } }, dismissButton = { TextButton(onClick = { selected = null }) { Text("取消") } }) }
     if (removing) AlertDialog(onDismissRequest = { removing = false }, title = { Text("解除手机图集关联？") },
-        text = { Text("停止后续读取与当前自主翻看。已保存在 Cleos 的照片和感想保留，关联照片不会再自动翻看，仍可手动邀请重看。手机原照片不会删除。") },
+        text = { Text("停止私聊中查看关联图集和后续自主翻看。已保存在 Cleos 的照片和感想会保留，仍可在共享相册里手动邀请重看。") },
         confirmButton = { TextButton(onClick = { removing = false; scope.launch {
             try { repo.unlink(ta) } catch (e: CancellationException) { throw e } catch (_: Exception) { error = "解除未完成，请重试。" }
         } }) { Text("解除关联") } }, dismissButton = { TextButton(onClick = { removing = false }) { Text("取消") } })

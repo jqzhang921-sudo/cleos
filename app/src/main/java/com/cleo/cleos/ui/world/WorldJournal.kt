@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.TabScrollColumn
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
@@ -70,7 +71,7 @@ internal fun WorldJournal(ta: CompanionEntity?, article: WorldArticleEntity?, no
         }
         item(key = "scope") { Column(Modifier.padding(horizontal = 26.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (article.searchQuery.isNotEmpty()) "从百科导言里读到" else "从订阅摘要里读到", color = p.contentSecondary, fontSize = 12.sp)
-            Text("以下保留来源提供的文字，未读取网页全文；配图与 TA 的感想分别标注。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+            ExpandableHint("以下保留来源提供的文字，未读取网页全文；配图与 TA 的感想分别标注。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
         } }
         items(paragraphs.indices.toList(), key = { "paragraph:$it" }) { index ->
             SelectionContainer(Modifier.padding(start = 26.dp, end = 30.dp)) { Text(paragraphs[index], color = p.content, fontSize = 16.sp, lineHeight = 28.sp) }
@@ -98,7 +99,7 @@ internal fun WorldJournal(ta: CompanionEntity?, article: WorldArticleEntity?, no
             if (image != null) WorldPictureLookAction(ta, image)
             else if (WorldTopicSearch.validUrl(article.originUrl)) {
                 Text("给见闻添一张配图", color = p.content, fontSize = 17.sp)
-                Text("手动取得条目关联的一张公开图片，最多 2 MB；获取本身不调用模型。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp)
+                ExpandableHint("手动取得条目关联的一张公开图片，最多 2 MB；获取本身不调用模型。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp)
                 GlassButton(onClick = { if (fetch?.busy == true) c.worldPictures.cancel(article.id) else c.worldPictures.fetch(ta.id, ta.createdAt, article.id, article.fingerprint) }, backdrop = backdrop) { Text(if (fetch?.busy == true) "停止获取配图" else "获取条目配图") }
                 fetch?.message?.takeIf(String::isNotBlank)?.let { Text(it, color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp) }
             }

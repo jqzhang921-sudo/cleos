@@ -27,6 +27,10 @@ data class FavoritePart(
     val letter: com.cleo.cleos.data.db.LetterEntity? = null,
 )
 
+internal fun FavoritePart.creation() =
+    if (role == "assistant" && letter == null && audio == null)
+        com.cleo.cleos.ai.Creation.parse(text) else null
+
 object FavoriteContent {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     fun encode(parts: List<FavoritePart>): String = json.encodeToString(parts)
@@ -48,7 +52,7 @@ object FavoriteContent {
         }
     }
 
-    fun files(parts: List<FavoritePart>): List<String> = parts.flatMap { p -> p.images.map { it.file } + listOfNotNull(p.audio?.file) }
+    fun files(parts: List<FavoritePart>): List<String> = parts.flatMap { p -> p.images.flatMap(MessageImage::localFiles) + listOfNotNull(p.audio?.file) }
     fun matches(entry: FavoriteEntity, query: String): Boolean {
         val q = query.trim()
         return q.isEmpty() || entry.note.contains(q, ignoreCase = true) || decode(entry.parts).any {
@@ -101,7 +105,7 @@ class Favorites(private val db: AppDatabase, private val settings: SettingsRepos
                     }
                     val snapshots = parts.map { p -> p.copy(
                         audio = p.audio?.let { it.copy(file = copy(it.file, true)) },
-                        images = p.images.map { it.copy(file = copy(it.file, false)) },
+                        images = p.images.map { it.copy(file = copy(it.file, false), videoFile = it.videoFile?.let { name -> copy(name, false) }) },
                     ) }
                     db.favorites().insert(FavoriteEntity(companionId = ta.id, conversationId = conversationId,
                         sourceKey = key, parts = FavoriteContent.encode(snapshots), createdAt = System.currentTimeMillis()))

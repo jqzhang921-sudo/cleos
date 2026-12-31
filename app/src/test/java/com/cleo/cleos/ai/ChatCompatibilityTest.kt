@@ -26,6 +26,41 @@ import org.junit.Test
 import java.time.ZonedDateTime
 
 class ChatCompatibilityTest {
+    @Test fun officialSearchStreamsSourcesAndReplaysServerCallsAlongsideLocalTools() = runBlocking {
+        val chunks = listOf(
+            """{"choices":[{"delta":{"reasoning_content":"先搜索"}}]}""",
+            """{"choices":[{"server_tool_event":{"type":"step_reasoning_done","step":0}}]}""",
+            """{"choices":[{"delta":{"reasoning_content":"资料够了","content":"查到了"}}]}""",
+            """{"choices":[{"delta":{"annotations":[{"type":"url_citation","url_citation":{"url":"https://example.com/news","title":"新闻"}},{"type":"url_citation","url_citation":{"url":"javascript:alert(1)"}}],"server_tool_calls":[{"index":0,"calls":[{"type":"deepseek_web_search","status":"completed"}]}]},"finish_reason":"stop"}]}""",
+        )
+        val reply = chunks.joinToString("\n\n", postfix = "\n\ndata: [DONE]\n\n") { "data: $it" }
+        val bodies = mutableListOf<JsonObject>()
+        val chat = client(mutableListOf(200 to reply), bodies, mutableListOf())
+        val route = endpoint.copy(model = "deepseek-v4-flash").withWebSearch(true)
+        var result: DeepSeekSearchResult? = null
+        val events = chat.stream(route, listOf(ApiMessage("user", "帮我查一下")),
+            listOf(ToolSpecs.addTodo), thinking = true, onWebSearch = { result = it }).toList()
+
+        val search = requireNotNull(result)
+        assertEquals(listOf(com.cleo.cleos.data.WebSource("https://example.com/news", "新闻")), search.sources)
+        assertEquals("资料够了", search.finalReasoning)
+        assertEquals(listOf(ChatEvent.Delta("查到了")), events.filterIsInstance<ChatEvent.Delta>())
+        assertTrue(events.none { it is ChatEvent.ToolCalls })
+        assertEquals("deepseek-flash", bodies.single()["model"]?.jsonPrimitive?.content)
+        assertEquals(listOf("function", "deepseek_web_search"), bodies.single()["tools"]!!.jsonArray
+            .map { it.jsonObject["type"]!!.jsonPrimitive.content })
+        val assistant = ApiMessage("assistant", "查到了", reasoning = search.finalReasoning, serverSearchCalls = search.serverCalls)
+        val continuation = requestBody(route.model, listOf(assistant), emptyList(), true, deepSeekWebSearch = true)
+        assertEquals(search.serverCalls, continuation["messages"]!!.jsonArray.single().jsonObject["server_tool_calls"])
+    }
+
+    @Test fun officialSearchRequiresOptInAndTheOfficialFlashEndpoint() {
+        assertFalse(endpoint.withWebSearch(false).deepSeekWebSearch)
+        assertFalse(endpoint.copy(baseUrl = "https://api.deepseek.com.example.com/v1").withWebSearch(true).deepSeekWebSearch)
+        assertFalse(endpoint.copy(model = "deepseek-v4-pro").withWebSearch(true).deepSeekWebSearch)
+        assertTrue(endpoint.copy(baseUrl = "https://api.deepseek.com/v1/chat/completions").withWebSearch(true).deepSeekWebSearch)
+    }
+
     @Test fun requestAndParsedResponseHaveCorrelatedMetadataWithoutPayloads() = runBlocking {
         val bodies = mutableListOf<JsonObject>()
         val logs = mutableListOf<String>()
@@ -151,6 +186,19 @@ class ChatCompatibilityTest {
         diagnostic = { logs += it },
     )
 
+    @Test fun mandatoryThinkingDropsOnlyTheOffSwitch() = runBlocking {
+        val bodies = mutableListOf<JsonObject>()
+        val reason = "The value of the enable_thinking parameter is restricted to True."
+        val c = client(mutableListOf(400 to error(reason), 200 to "data: [DONE]\n\n", 200 to "data: [DONE]\n\n"), bodies, mutableListOf())
+        repeat(2) { c.stream(endpoint.copy(model = "glm-5.4"), listOf(ApiMessage("user", "hello")), specs).toList() }
+        assertEquals(3, bodies.size)
+        assertNotNull(bodies.first()["thinking"])
+        assertTrue(bodies.drop(1).all { it["thinking"] == null && it["tools"] == bodies.first()["tools"] })
+        assertFalse(ChatCompatibility.requiresThinking("enable_thinking parameter is restricted to False"))
+        assertTrue(com.cleo.cleos.ui.chat.chatErrorHint("请求失败（400）" + reason)!!.contains("开启深度思考"))
+        assertNull(com.cleo.cleos.ui.chat.chatErrorHint("已停止"))
+    }
+
     @Test
     fun flashExplicitlyDisablesThinkingAndKeepsInternalAndMcpTools() = runBlocking {
         val bodies = mutableListOf<JsonObject>()
@@ -190,6 +238,42 @@ class ChatCompatibilityTest {
         assertTrue("thinking" in bodies[0])
         assertFalse("thinking" in bodies[1])
         assertTrue(bodies.all { it["tools"]!!.jsonArray.size == 3 })
+    }
+
+    @Test
+    fun relayMinimumThinkingBudgetRetriesWithTheSameMessagesAndTools() = runBlocking {
+        val relay = ApiEndpoint("https://relay.invalid/v1", "synthetic-key", "kiro/claude-sonnet-4-6")
+        for (requirement in listOf("at 1024", "at least 1,024")) {
+            val bodies = mutableListOf<JsonObject>()
+            val reply = """data: {"choices":[{"delta":{"content":"ready"},"finish_reason":"stop"}]}""" + "\n\ndata: [DONE]\n\n"
+            val c = client(mutableListOf(400 to error("invalid request: invalid_request_error thinking.budget_tokens must be $requirement"), 200 to reply),
+                bodies, mutableListOf())
+            val events = c.stream(relay, listOf(ApiMessage("user", "synthetic")), specs, thinking = true).toList()
+            assertEquals("ready", events.filterIsInstance<ChatEvent.Delta>().joinToString("") { it.text })
+            assertEquals(2, bodies.size)
+            val (original, retried) = bodies
+            assertEquals(buildJsonObject { put("type", "enabled") }, original["thinking"])
+            assertEquals(buildJsonObject {
+                put("type", "enabled")
+                put("budget_tokens", 1024)
+            }, retried["thinking"])
+            assertEquals(original - "thinking", retried - "thinking")
+        }
+    }
+
+    @Test
+    fun relayBudgetRetryStopsAfterOneAttemptAndOnlyAppliesWhenThinkingIsEnabled() = runBlocking {
+        val relay = ApiEndpoint("https://relay.invalid/v1", "synthetic-key", "kiro/claude-sonnet-4-6")
+        val refusal = 400 to error("thinking.budget_tokens must be at 1024")
+        for (thinking in listOf(false, true)) {
+            val bodies = mutableListOf<JsonObject>()
+            val c = client(mutableListOf(refusal, refusal), bodies, mutableListOf())
+            val failure = runCatching {
+                c.stream(relay, listOf(ApiMessage("user", "synthetic")), thinking = thinking).toList()
+            }.exceptionOrNull() as ChatException
+            assertEquals(400, failure.status)
+            assertEquals(if (thinking) 2 else 1, bodies.size)
+        }
     }
 
     @Test

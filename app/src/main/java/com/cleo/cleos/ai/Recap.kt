@@ -203,9 +203,9 @@ class Recaps(
             val s = settings.current()
             val batch = Recap.toFold(live(conversation), s.historySize)
             if (batch.isEmpty()) return
-            val key = secrets.key(ta.apiBaseUrl)?.takeIf { it.isNotBlank() } ?: return
+            val endpoint = client.endpoint(ta.apiBaseUrl, ta.apiModel, secrets) ?: return
             val text = StringBuilder()
-            client.stream(ApiEndpoint(ta.apiBaseUrl, key, ta.apiModel), Recap.request(ta, s.userName, conversation.recap, com.cleo.cleos.data.InstantLetterData.resolve(batch, db.letters().allFor(ta.id), ta.id), zone()))
+            client.stream(endpoint, Recap.request(ta, s.userName, conversation.recap, com.cleo.cleos.data.InstantLetterData.resolve(batch, db.letters().allFor(ta.id), ta.id), zone()))
                 .collect { if (it is ChatEvent.Delta) text.append(it.text) }
             val recap = Recap.clean(text.toString()) ?: return
             val last = batch.last()

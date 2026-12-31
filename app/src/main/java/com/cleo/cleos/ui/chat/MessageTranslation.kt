@@ -1,6 +1,7 @@
 package com.cleo.cleos.ui.chat
 
 import android.content.ClipData
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -36,11 +37,11 @@ internal fun MessageTranslation(ui: TranslationUi?) {
     val saved by remember(ui.key) { c.translations.observe(ui.key) }.collectAsStateWithLifecycle(emptyList())
     val states by c.translations.states.collectAsStateWithLifecycle()
     val task = states[ui.key]?.takeIf { it.sourceStamp == ui.stamp }
-    var language by rememberSaveable(ui.key.group, ui.key.id, ui.stamp) { mutableStateOf("zh-CN") }
+    var language by rememberSaveable(ui.key.group, ui.key.id, ui.stamp) { mutableStateOf(MessageTranslationRules.DEFAULT_LANGUAGE) }
     var expanded by rememberSaveable(ui.key.group, ui.key.id, ui.stamp) { mutableStateOf(true) }
-    var picking by remember(ui.key) { mutableStateOf("zh-CN") }
+    var picking by remember(ui.key) { mutableStateOf(MessageTranslationRules.DEFAULT_LANGUAGE) }
     var restored by rememberSaveable(ui.key.group, ui.key.id, ui.stamp) { mutableStateOf(false) }
-    LaunchedEffect(saved, ui.stamp) {
+    LaunchedEffect(saved, ui.stamp, task?.busy) {
         if (!restored && task?.busy != true) saved.firstOrNull { it.sourceStamp == ui.stamp }?.let { language = it.language; picking = it.language; restored = true }
     }
     val cached = saved.firstOrNull { it.sourceStamp == ui.stamp && it.language == language }
@@ -60,10 +61,10 @@ internal fun MessageTranslation(ui: TranslationUi?) {
                 }
                 if (task?.busy == true) Text("正在翻译…  停止", color = p.contentSecondary, fontSize = 11.sp, lineHeight = 16.sp,
                     modifier = Modifier.combinedClickable(onClickLabel = "停止翻译", onClick = { c.translations.cancel(ui.key) }, onLongClick = { c.translations.cancel(ui.key) }).padding(vertical = 2.dp))
-                task?.error?.takeIf(String::isNotBlank)?.let { error ->
-                    Text(error, color = p.error, fontSize = 12.sp, lineHeight = 19.sp)
+                task?.takeIf { it.error.isNotBlank() }?.let { failed ->
+                    Text(failed.error, color = p.error, fontSize = 12.sp, lineHeight = 19.sp)
                     Text("重试翻译", color = p.contentSecondary, fontSize = 11.sp, lineHeight = 16.sp,
-                        modifier = Modifier.combinedClickable(onClick = { picking = language; ui.open.value = true }, onLongClick = { picking = language; ui.open.value = true }).padding(vertical = 2.dp))
+                        modifier = Modifier.clickable { picking = failed.language; ui.open.value = true }.padding(vertical = 2.dp))
                 }
             }
             MessageActionMenu(menu, { menu = false }, buildList {

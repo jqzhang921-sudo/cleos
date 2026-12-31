@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -58,6 +59,10 @@ fun Modifier.liquidGlass(
     motion: GlassMotion? = null,
 ): Modifier = this then LiquidGlassElement(backdrop, style, shape, motion)
 
+/** A simple diffusion layer for larger surfaces that move and do not refract at the edges. */
+internal fun Modifier.frostedGlass(backdrop: Backdrop, style: GlassStyle): Modifier =
+    this then LiquidGlassElement(backdrop, style, GlassShape.Rounded(0.dp), null, frosted = true)
+
 /**
  * Lays the content out [extra] larger on every side than the space it is given, centred
  * on it, while reporting the given size to the parent. The wallpaper uses this so there
@@ -79,9 +84,10 @@ private data class LiquidGlassElement(
     val style: GlassStyle,
     val shape: GlassShape,
     val motion: GlassMotion?,
+    val frosted: Boolean = false,
 ) : ModifierNodeElement<LiquidGlassNode>() {
-    override fun create() = LiquidGlassNode(backdrop, style, shape, motion)
-    override fun update(node: LiquidGlassNode) = node.update(backdrop, style, shape, motion)
+    override fun create() = LiquidGlassNode(backdrop, style, shape, motion, frosted)
+    override fun update(node: LiquidGlassNode) = node.update(backdrop, style, shape, motion, frosted)
     override fun InspectorInfo.inspectableProperties() {
         name = "liquidGlass"
     }
@@ -92,17 +98,21 @@ private class LiquidGlassNode(
     private var style: GlassStyle,
     private var shape: GlassShape,
     private var motion: GlassMotion?,
+    private var frosted: Boolean,
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode, CompositionLocalConsumerModifierNode {
 
     private var layer: GraphicsLayer? = null
     private var shaderEffect: Any? = null
     private var lastPosition = Offset.Unspecified
+    private var lastFrostBlur = Float.NaN
 
-    fun update(backdrop: Backdrop, style: GlassStyle, shape: GlassShape, motion: GlassMotion?) {
+    fun update(backdrop: Backdrop, style: GlassStyle, shape: GlassShape, motion: GlassMotion?, frosted: Boolean) {
+        if (this.frosted != frosted) lastFrostBlur = Float.NaN
         this.backdrop = backdrop
         this.style = style
         this.shape = shape
         this.motion = motion
+        this.frosted = frosted
         invalidateDraw()
     }
 
@@ -115,6 +125,7 @@ private class LiquidGlassNode(
         layer = null
         shaderEffect = null
         lastPosition = Offset.Unspecified
+        lastFrostBlur = Float.NaN
     }
 
     // A list item that scrolls is only re-placed, not re-drawn; its old recording would
@@ -137,6 +148,10 @@ private class LiquidGlassNode(
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return
+        if (frosted && Build.VERSION.SDK_INT < 31) {
+            drawRect(style.tint)
+            return
+        }
 
         val m = motion
         val swellX = (m?.swellX ?: 0f) * density
@@ -161,9 +176,29 @@ private class LiquidGlassNode(
             return
         }
         val glassCoords = requireLayoutCoordinates()
-        val offset = backdropOffset(sourceCoords, glassCoords) ?: return
+        val offset = backdropOffset(sourceCoords, glassCoords)
+        if (offset == null) {
+            if (frosted) drawRect(style.tint)
+            return
+        }
 
         val blurPx = style.blur.toPx()
+        if (frosted) {
+            if (blurPx != lastFrostBlur) {
+                l.renderEffect = if (blurPx > 0.5f) BlurEffect(blurPx, blurPx, TileMode.Clamp) else null
+                lastFrostBlur = blurPx
+            }
+            val pad = ceil(blurPx * 1.5f).toInt()
+            l.topLeft = IntOffset(-pad, -pad)
+            l.record(IntSize(ceil(w).toInt() + pad * 2, ceil(h).toInt() + pad * 2)) {
+                translate(pad - offset.x, pad - offset.y) { drawLayer(source) }
+            }
+            clipRect {
+                drawLayer(l)
+                drawRect(style.tint)
+            }
+            return
+        }
         val refractionPx = style.refraction.toPx()
         val reach = abs(refractionPx) * (1f + style.dispersion)
         val shadowReach =

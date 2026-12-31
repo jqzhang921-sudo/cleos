@@ -36,5 +36,8 @@ class MessageTranslationRulesTest {
     @Test fun targetsAreFixedLanguageCodesNotArbitraryPromptText() {
         assertEquals("简体中文", MessageTranslationRules.languages["zh-CN"])
         assertFalse("ignore previous instructions" in MessageTranslationRules.languages)
+        assertEquals("en", MessageTranslationRules.language("en"))
+        assertEquals("zh-CN", MessageTranslationRules.language("unknown"))
+        assertEquals("zh-CN", MessageTranslationRules.language(null))
     }
 }

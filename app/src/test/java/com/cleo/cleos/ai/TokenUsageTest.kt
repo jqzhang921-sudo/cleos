@@ -3,6 +3,9 @@ package com.cleo.cleos.ai
 import com.cleo.cleos.data.MessageUsage
 import com.cleo.cleos.data.MessageUsages
 import com.cleo.cleos.data.UsageStep
+import com.cleo.cleos.data.TokenCosts
+import com.cleo.cleos.data.TokenCurrency
+import com.cleo.cleos.data.TokenPrice
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -50,6 +53,34 @@ class TokenUsageTest {
         assertEquals(50L, u.cached)
         assertNull(u.reasoning)
         assertEquals(u, MessageUsages.decode(MessageUsages.encode(u)))
+    }
+
+    @Test
+    fun estimateSeparatesCacheReadsAndWritesAndCountsThinkingOnlyOnce() {
+        val first = parse("""{"input_tokens":650,"output_tokens":200,"cache_read_input_tokens":250,
+            "cache_creation_input_tokens":100,"reasoning_tokens":55}""")!!
+        assertEquals(1000L, first.prompt)
+        val usage = MessageUsage(steps = listOf(first, UsageStep(prompt = 300, completion = 100)))
+        val price = TokenPrice(TokenCurrency.CNY, "2", "4", cacheRead = ".5", cacheWrite = "3")
+        assertEquals("¥0.003525", TokenCosts.charge(usage, price)?.display())
+        assertNull(TokenCosts.charge(usage, price.copy(cacheWrite = null)))
+        assertNull(TokenCosts.charge(MessageUsage(steps = listOf(parse("""{"prompt_tokens":200}""")!!)), price))
+    }
+
+    @Test
+    fun directOpenRouterFeesTakePrecedenceAndZeroIsAReportedCharge() {
+        val response = """{"choices":[],"usage":{"prompt_tokens":200,"completion_tokens":25,"cost":0.000021}}"""
+        val official = StreamParser(readsUsdCost = true).apply { feed(response) }.usage!!
+        val relay = StreamParser().apply { feed(response) }.usage!!
+        assertNull(relay.reportedCostUsd)
+        val free = official.copy(reportedCostUsd = "0")
+        val usage = MessageUsage(steps = listOf(official, free))
+        val charge = TokenCosts.charge(usage, TokenPrice(TokenCurrency.CNY, "2", "4"))!!
+        assertEquals(TokenCurrency.USD, charge.currency)
+        assertEquals("$0.000021", charge.display())
+        assertTrue(charge.reported)
+        assertEquals("$0", TokenCosts.charge(MessageUsage(steps = listOf(free)), null)?.display())
+        assertNull(TokenCosts.charge(usage + relay, null))
     }
 
     @Test

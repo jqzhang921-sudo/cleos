@@ -1,5 +1,7 @@
 package com.cleo.cleos.ui.chat
 
+import com.cleo.cleos.ai.realtimeUrl
+import com.cleo.cleos.ai.Voice
 import android.graphics.ImageDecoder
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -9,16 +11,19 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.cleo.cleos.AppContainer
+import com.cleo.cleos.ai.CHATGPT_ROUTE
 import com.cleo.cleos.ai.ChatRepository
 import com.cleo.cleos.ai.Recap
 import com.cleo.cleos.data.MessageAudio
 import com.cleo.cleos.ai.Prompt
 import com.cleo.cleos.ai.Speech
 import com.cleo.cleos.ai.StreamingReply
+import com.cleo.cleos.data.renderPdfPages
 import com.cleo.cleos.data.MessageImage
 import com.cleo.cleos.data.MessageQuote
 import com.cleo.cleos.data.MessageQuotes
 import com.cleo.cleos.data.Pats
+import com.cleo.cleos.data.RoleplayScene
 import com.cleo.cleos.data.PickedSticker
 import com.cleo.cleos.data.PickedImageTooLarge
 import com.cleo.cleos.data.StickerException
@@ -39,6 +44,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+class PreparedChat internal constructor(
+    internal val rows: List<ChatRow>,
+    internal val calls: Set<Long>,
+    internal val lastPat: MessageEntity?,
+)
+
 data class ChatUiState(
     val conversationId: Long? = null,
     val messages: List<MessageEntity> = emptyList(),
@@ -48,6 +59,8 @@ data class ChatUiState(
     /** A reply is under way here (the stop button), including while its tools run. */
     val replying: Boolean = false,
     val hasApiKey: Boolean = true,
+    val usesChatGpt: Boolean = false,
+    val callModelReady: Boolean = true,
     /** The TA this conversation is with. */
     val companionId: Long = 0,
     val aiName: String = "",
@@ -64,17 +77,26 @@ data class ChatUiState(
     val patSuffix: String = "",
     val patBuzz: Boolean = true,
     val model: String = "",
+    val canSearchWeb: Boolean = false,
     /** What the TA keeps of the messages no longer sent verbatim. */
     val recap: String? = null,
     /** The last message folded into [recap]: its time and id. */
     val recapUntil: Pair<Long, Long>? = null,
+    val autoLore: Boolean = false,
+    val roleplay: Boolean = false,
+    val scene: RoleplayScene = RoleplayScene.EMPTY,
     /** Voice messages being turned into text. */
     val transcribing: Set<Long> = emptySet(),
     /** A transcription service is set up, so the microphone can be used. */
     val voiceReady: Boolean = false,
+    val videoHint: String = "",
+    val largeVideoHint: String = "",
+    val nativeMediaReady: Boolean = false,
+    val nativeCallReady: Boolean = false,
     /** The TA has a voice (TA 的声音), so it can talk on the phone. */
     val speechReady: Boolean = false,
     val loaded: Boolean = false,
+    val prepared: PreparedChat? = null,
 )
 
 /** A sticker in the naming dialog: a picture just picked, or one already in the collection. */
@@ -86,6 +108,10 @@ sealed interface StickerDraft {
 
 class ChatViewModel(private val c: AppContainer) : ViewModel() {
     private val conversationId = MutableStateFlow<Long?>(null)
+
+    private fun modelConnection(url: String) = if (url == CHATGPT_ROUTE) {
+        c.chatGptAccount.profiles.map { it.active?.hasPlan == true }
+    } else c.secrets.hasKey(url)
 
     init {
         // The conversation shown is always the current TA's: switching TA opens their latest.
@@ -109,6 +135,10 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     val state: StateFlow<ChatUiState> = conversationId.filterNotNull().flatMapLatest { id ->
         // The TA of the conversation on screen. Right after a switch that is still the
         // previous TA, until their latest conversation has been found.
+        // This cache belongs to one collection of one conversation. Streaming updates reuse it.
+        var previousMessages: List<MessageEntity>? = null
+        var previousOptions: Triple<Pair<Long, Long>?, Boolean, Pair<Boolean, Boolean>>? = null
+        var prepared: PreparedChat? = null
         val here = combine(c.db.conversations().observe(id), c.companions.all) { conversation, list ->
             (list.firstOrNull { it.id == conversation?.companionId } ?: list.firstOrNull())?.let { conversation to it }
         }.filterNotNull()
@@ -118,16 +148,35 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
                 Triple(streaming, transcribing, revising)
             },
             here,
-            here.map { it.second.apiBaseUrl }.distinctUntilChanged().flatMapLatest { c.secrets.hasKey(it) },
-            c.settings.settings,
-        ) { (messages, versions), (streaming, transcribing, revising), (conversation, ta), hasKey, s ->
+            here.map { (_, ta) -> ta.apiBaseUrl to ta.modelFor(heard = true).baseUrl }.distinctUntilChanged().flatMapLatest { (chat, call) ->
+                val chatReady = modelConnection(chat)
+                if (chat == call) chatReady.map { it to it }
+                else combine(chatReady, modelConnection(call)) { textReady, callReady -> textReady to callReady }
+            },
+            c.settings.settings.flatMapLatest { settings ->
+                c.secrets.hasKey(settings.voiceBaseUrl).map { settings to it }
+            },
+        ) { (messages, versions), (streaming, transcribing, revising), (conversation, ta), (hasKey, callReady), (s, voiceKey) ->
+            val recap = conversation?.let { cv -> cv.recapUntilAt?.let { it to (cv.recapUntilId ?: Long.MAX_VALUE) } }
+            val options = Triple(recap, s.avatarEachMessage, s.showThought to s.plainReplies)
+            if (previousMessages !== messages || previousOptions != options) {
+                prepared = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    PreparedChat(buildRows(messages, recap, s.avatarEachMessage, s.showThought, plain = s.plainReplies),
+                        messages.mapNotNullTo(HashSet()) { it.call }, messages.lastOrNull { it.role == "pat" })
+                }
+                previousMessages = messages
+                previousOptions = options
+            }
             val live = streaming[id]
             // Once the stored copy of the live text is in the list, the live one steps
             // aside: all of it when the reply is over, only the text while tools still run.
-            val stored = live?.savedId != null && messages.any { it.id == live.savedId }
+            val stored = live?.savedId != null && messages.asReversed().any { it.id == live.savedId }
+            val videoPlan = com.cleo.cleos.ai.VideoPlan.read(s.videoOptions, com.cleo.cleos.ai.NativeModel.key(ta.id, ta.createdAt))
+            val nativeVideo = com.cleo.cleos.ai.NativeModel.forTa(s, ta) != null
             ChatUiState(
                 conversationId = id,
                 messages = messages,
+                prepared = prepared,
                 versions = versions,
                 streaming = when {
                     live == null -> null
@@ -137,8 +186,10 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
                 },
                 replying = (live != null && !live.finished) || id in revising,
                 hasApiKey = hasKey,
+                usesChatGpt = ta.apiBaseUrl == CHATGPT_ROUTE,
+                callModelReady = callReady,
                 companionId = ta.id,
-                aiName = ta.name,
+                aiName = com.cleo.cleos.data.ChatNames.display(s, ta),
                 userName = s.userName,
                 aiAvatar = ta.avatar,
                 aiAvatarEmoji = ta.avatarEmoji,
@@ -150,10 +201,18 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
                 patSuffix = s.patSuffix,
                 patBuzz = s.patBuzz,
                 model = ta.apiModel,
+                canSearchWeb = com.cleo.cleos.ai.DeepSeekWebSearch.available(ta.apiBaseUrl, ta.apiModel),
                 recap = conversation?.recap,
-                recapUntil = conversation?.let { cv -> cv.recapUntilAt?.let { at -> at to (cv.recapUntilId ?: Long.MAX_VALUE) } },
+                autoLore = conversation?.autoLore == true,
+                roleplay = conversation?.roleplay == true,
+                scene = RoleplayScene.decode(conversation?.scene),
+                recapUntil = recap,
                 transcribing = transcribing,
-                voiceReady = s.voiceBaseUrl.isNotBlank() && s.voiceModel.isNotBlank(),
+                voiceReady = Voice.ready(s) && voiceKey,
+                videoHint = videoPlan.hint(nativeVideo, Voice.ready(s)),
+                largeVideoHint = videoPlan.hint(nativeVideo, Voice.ready(s), com.cleo.cleos.data.CHAT_VIDEO_LIMIT.toLong()),
+                nativeMediaReady = hasKey && com.cleo.cleos.ai.NativeModel.forTa(s, ta) != null,
+                nativeCallReady = hasKey && com.cleo.cleos.ai.NativeModel.forTa(s, ta)?.realtimeUrl(ta.apiBaseUrl) != null,
                 speechReady = Speech.ready(com.cleo.cleos.ai.TaVoices.effective(s, ta)),
                 loaded = true,
             )
@@ -161,39 +220,106 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
     /** Pictures picked for the next message, already copied into the app's storage. */
-    val attachments = mutableStateListOf<MessageImage>()
+    private val pickedById = androidx.compose.runtime.mutableStateMapOf<Long, List<MessageImage>>()
+    private val draftPages = androidx.compose.runtime.mutableStateMapOf<Long, List<MessageImage>>()
+    private fun attachmentsFor(id: Long?) = pickedById[id].orEmpty() + draftPages[id].orEmpty()
+    val attachments get() = attachmentsFor(conversationId.value)
+    private val documents = androidx.compose.runtime.mutableStateMapOf<Long, com.cleo.cleos.data.MessageDocument>()
+    internal val attachedDocument get() = conversationId.value?.let(documents::get)
     var attaching by mutableStateOf(false)
         private set
     var attachmentProblem by mutableStateOf<String?>(null)
         private set
 
-    fun attach(uris: List<Uri>) {
-        if (uris.isEmpty() || attaching) return
+    fun attachDocument(context: android.content.Context, uri: Uri) {
+        val id = conversationId.value ?: return
+        if (attaching || documents.containsKey(id)) return
+        attachmentProblem = null
+        attaching = true
+        val slots = (Prompt.MAX_IMAGES - pickedById[id].orEmpty().size).coerceAtLeast(0)
+        viewModelScope.launch {
+            val pages = mutableListOf<MessageImage>()
+            var warning: String? = null
+            try {
+                val body = com.cleo.cleos.data.WorldDocumentImport.readForChat(context, uri) { file, visual ->
+                    try {
+                        c.images.renderPdfPages(file, visual.take(slots), pages)
+                        if (visual.size > pages.size) warning = "图文页共 ${visual.size} 页，本次仅附 ${pages.size} 页图，其他页只有提取的文字。"
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { warning = "部分页图无法生成，请检查下方附件，公式可能不完整。" }
+                }
+                documents[id] = com.cleo.cleos.data.MessageDocument.from(body)
+                draftPages[id] = pages.toList()
+                if (conversationId.value == id) attachmentProblem = warning
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: SecurityException) {
+                attachmentProblem = "读不到附件，可以先保存到手机再选择。"
+            } catch (e: Exception) {
+                attachmentProblem = when (e) {
+                    is IllegalArgumentException, is IllegalStateException -> e.message ?: "这个文件无法读取。"
+                    else -> "这个文件无法读取，可以另存为 PDF、DOCX 或 TXT 再试。"
+                }
+            } finally {
+                if (id !in documents) c.images.delete(pages.map { it.file })
+                attaching = false
+            }
+        }
+    }
+
+    fun detachDocument() {
+        val id = conversationId.value ?: return
+        documents.remove(id)
+        val files = draftPages.remove(id).orEmpty().map { it.file }
+        c.appScope.launch { c.images.delete(files) }
+        attachmentProblem = null
+    }
+
+    fun attachDoodle(target: Long, image: MessageImage): Boolean {
+        if (target != conversationId.value || attaching || attachmentsFor(target).size >= Prompt.MAX_IMAGES) return false
+        pickedById[target] = pickedById[target].orEmpty() + image
+        attachmentProblem = null
+        return true
+    }
+
+    fun attach(uris: List<Uri>, target: Long? = conversationId.value, cleanup: () -> Unit = {}) {
+        if (uris.isEmpty() || attaching || target == null || target != conversationId.value) {
+            cleanup()
+            if (uris.isNotEmpty()) attachmentProblem = "正在处理附件或对话已切换，请重新选择"
+            return
+        }
         attachmentProblem = null
         attaching = true
         viewModelScope.launch {
-            val remaining = (Prompt.MAX_IMAGES - attachments.size).coerceAtLeast(0)
+            val remaining = (Prompt.MAX_IMAGES - attachmentsFor(target).size).coerceAtLeast(0)
             val problems = linkedSetOf<String>()
             if (uris.size > remaining) problems += "每条消息最多 ${Prompt.MAX_IMAGES} 张，超出的图片未添加"
             try {
                 for (uri in uris.take(remaining)) {
                     try {
-                        val image = c.images.import(uri, maxEdge = 2048, prefix = "chat-")
-                        attachments += MessageImage(image.file, image.width, image.height)
+                        if (c.images.mediaType(uri)?.startsWith("video/") == true) {
+                            require(attachmentsFor(target).none { it.videoFile != null }) { "每条消息只支持一个视频" }
+                            pickedById[target] = pickedById[target].orEmpty() + c.images.importChatVideo(uri)
+                        } else {
+                            val image = c.images.importChatPicture(uri, maxEdge = 2048, prefix = "chat-")
+                            pickedById[target] = pickedById[target].orEmpty() + MessageImage(image.file, image.width, image.height)
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         problems += when (e) {
                             is PickedImageTooLarge -> "图片尺寸过大，请先缩小再选择"
                             is ImageDecoder.DecodeException -> "图片无法解码，可以另存为 JPG 或 PNG 再试"
-                            is FileNotFoundException, is SecurityException -> "读不到原图，请保存到手机后再选择"
-                            else -> "有图片没能添加，请重新选择"
+                            is FileNotFoundException, is SecurityException -> "读不到附件，请保存到手机后再选择"
+                            is IllegalArgumentException -> e.message ?: "附件格式不支持"
+                            else -> "有附件没能添加，请检查存储空间后重试"
                         }
                     }
                 }
                 attachmentProblem = problems.joinToString("。").ifEmpty { null }
             } finally {
                 attaching = false
+                cleanup()
             }
         }
     }
@@ -201,8 +327,17 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     fun dismissAttachmentProblem() { attachmentProblem = null }
 
     fun detach(image: MessageImage) {
-        attachments.remove(image)
-        c.appScope.launch { c.images.delete(listOf(image.file)) }
+        val id = conversationId.value ?: return
+        val picked = pickedById[id].orEmpty()
+        if (image in picked) {
+            pickedById[id] = picked - image
+        } else {
+            val pages = draftPages[id] ?: return
+            if (image !in pages) return
+            draftPages[id] = pages - image
+            attachmentProblem = null
+        }
+        c.appScope.launch { c.images.delete(image.localFiles()) }
     }
 
     /** The message the next one answers, picked with 引用; shown above the input until it goes or is dropped. */
@@ -228,12 +363,22 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
         conversationId.value?.let { c.chat.typing(it, now, processingMedia) }
     }
 
+    // Quick replies must never consume the composer draft, its quote, or pending attachments.
+    internal fun answerChoice(source: MessageEntity, title: String, label: String): Boolean {
+        val id = conversationId.value ?: return false
+        if (source.conversationId != id || source.role != "assistant") return false
+        return c.chat.send(id, label, quote = MessageQuote(source.id, source.role, title))
+    }
+
     /** False when nothing went out: the text and pictures stay where they are. */
     fun send(text: String, diaryRequestId: Long? = null, feedShare: com.cleo.cleos.data.FeedShare? = null): Boolean {
         if (attaching) return false
         val id = conversationId.value ?: return false
-        if (!c.chat.send(id, text, attachments.toList(), quoting, diaryRequestId, feedShare)) return false
-        attachments.clear()
+        if (!c.chat.send(id, text, attachments.toList(), quoting, diaryRequestId, feedShare,
+                document = documents[id])) return false
+        documents.remove(id)
+        draftPages.remove(id)
+        pickedById.remove(id)
         attachmentProblem = null
         quoting = null
         return true
@@ -324,7 +469,7 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     override fun onCleared() {
         conversationId.value?.let { c.chat.typing(it, false) }
         // Picked but never sent: nothing will ever point at these files.
-        val unsent = attachments.map { it.file }
+        val unsent = (pickedById.values.flatten() + draftPages.values.flatten()).flatMap { it.localFiles() }
         if (unsent.isNotEmpty()) c.appScope.launch { c.images.delete(unsent) }
         (stickerDraft as? StickerDraft.New)?.let { c.stickers.discard(it.picked) }
     }
@@ -396,6 +541,15 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
             if (state.value.messages.isEmpty() && conversationId.value != null) return@launch
             c.settings.setCurrentConversation(c.chat.newConversation(c.companions.current.first().id))
         }
+    }
+
+    internal suspend fun previewLore(id: Long, draft: String, location: String) = c.chat.previewLore(id, draft, location)
+
+    internal suspend fun saveScene(id: Long, owner: Long, autoLore: Boolean, roleplay: Boolean, scene: RoleplayScene) {
+        check(conversationId.value == id) { "会话已切换，请重新打开设置" }
+        check(!c.chat.busy(id)) { "这段对话还在回复或通话，稍后再保存" }
+        check(c.db.conversations().setScene(id, owner, autoLore, roleplay, scene.encode()) == 1) { "这段对话已移除" }
+        if (roleplay) c.chat.cancelFollowUp(id)
     }
 
     fun switchTo(companionId: Long) {

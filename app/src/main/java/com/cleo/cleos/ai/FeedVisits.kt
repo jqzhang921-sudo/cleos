@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.room.withTransaction
 import androidx.work.*
 import com.cleo.cleos.CleosApp
-import com.cleo.cleos.data.SecretStore
 import com.cleo.cleos.data.db.AppDatabase
 import com.cleo.cleos.data.db.FeedVisitStateEntity
 import com.cleo.cleos.data.db.WakeActivityEntity as W
@@ -18,7 +17,7 @@ import kotlin.random.Random
 
 /** Independent opt-in feed opportunities; claims survive process death and settings changes. */
 class FeedVisits(context: Context, private val db: AppDatabase, private val ai: FeedAi,
-    private val chat: ChatRepository, private val secrets: SecretStore,
+    private val chat: ChatRepository,
     private val scope: CoroutineScope, private val activities: WakeActivities,
     private val groupBusy: (Long) -> Boolean = { false }) {
     private val work = WorkManager.getInstance(context)
@@ -98,7 +97,7 @@ class FeedVisits(context: Context, private val db: AppDatabase, private val ai: 
         val attempts = if (state.attemptDay == day) state.attempts else 0
         val conversations = db.conversations().idsFor(id).toSet()
         fun occupied() = ai.busy || groupBusy(id) || conversations.any { chat.busy(it) || chat.isTyping(it) }
-        val reason = FeedVisitRules.held(ta, now, occupied(), attempts, !secrets.key(ta.apiBaseUrl).isNullOrBlank())
+        val reason = FeedVisitRules.held(ta, now, occupied(), attempts, chat.isModelReady(ta.apiBaseUrl, ta.apiModel))
         val next = FeedVisitRules.next(ta, now, Random.nextDouble(), attempts >= FeedVisitRules.level(ta.feedVisitLevel).dailyMax)
         if (reason != null) {
             if (db.feedVisits().move(id, state.nextAt, next) == 1)

@@ -73,6 +73,7 @@ data class CompanionEntity(
     val spokenApiModel: String = "",
     /** Per-service voice IDs only; an empty map inherits the shared voice configuration. */
     @ColumnInfo(defaultValue = "'{}'") val voiceChoices: String = "{}",
+    @ColumnInfo(defaultValue = "0") val proactiveWithoutReply: Boolean = false,
 ) {
     /**
      * The model for this TA's words: its own, or, for words that will be heard, the other one when
@@ -211,6 +212,7 @@ data class LoreEntity(
     val source: String = MemoryEntity.SOURCE_IMPORT,
     val createdAt: Long,
     val updatedAt: Long,
+    val activation: String? = null,
 ) {
     companion object {
         const val SOURCE_ME = "me"
@@ -246,6 +248,9 @@ data class LetterEntity(
     @ColumnInfo(defaultValue = "''") val title: String = "",
     /** Immutable resolved appearance, not a reference to today's default theme. */
     @ColumnInfo(defaultValue = "NULL") val envelope: String? = null,
+    /** Durable receipt, independent of chat history deletion. */
+    @ColumnInfo(defaultValue = "0") val chatPosted: Boolean = false,
+    @ColumnInfo(defaultValue = "NULL") val holidayDay: Long? = null,
 ) {
     val draft: Boolean get() = author == AUTHOR_ME && deliverAt == null
 
@@ -297,6 +302,9 @@ data class ConversationEntity(
     val followUpMessageId: Long? = null,
     val followUpAt: Long? = null,
     val importSource: String? = null,
+    @ColumnInfo(defaultValue = "0") val autoLore: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val roleplay: Boolean = false,
+    val scene: String? = null,
 )
 
 @Serializable
@@ -376,10 +384,13 @@ data class MessageEntity(
     val feedShare: String? = null,
     /** "assistant": the tokens the whole reply cost (MessageUsage as JSON), on the last row it stored. Shown only; null when unreported. */
     @ColumnInfo(defaultValue = "NULL") val usage: String? = null,
+    @ColumnInfo(defaultValue = "NULL") val document: String? = null,
     /** Canonical body is in letters. Kept separate from API role and ordinary text. */
     @ColumnInfo(defaultValue = "NULL") val letterId: Long? = null,
     /** Explicit client action requesting a letter; never supplied by a model tool. */
     @ColumnInfo(defaultValue = "0") val letterRequested: Boolean = false,
+    @ColumnInfo(defaultValue = "NULL") val webSources: String? = null,
+    @ColumnInfo(defaultValue = "0") val callChat: Boolean = false,
 )
 
 /**

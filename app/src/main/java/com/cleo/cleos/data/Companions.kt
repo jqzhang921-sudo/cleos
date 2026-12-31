@@ -180,7 +180,8 @@ class Companions(
             db.companions().delete(id)
         }
         for(file in (pictures + keptFiles + listOfNotNull(gone.avatar,gone.userAvatar)).distinct()) discardAvatar(file)
-        settings.update { it.copy(feedPhotoTas = it.feedPhotoTas - id) }
+        settings.update { it.copy(feedPhotoTas = it.feedPhotoTas - id, playlists = it.playlists - id.toString(),
+            quietListening = it.quietListening - ChatNames.key(gone)) }
         val talkingTo = settings.currentCompanion.first() ?: list.first().id
         if (talkingTo == id) select(list.first { it.id != id }.id)
     }

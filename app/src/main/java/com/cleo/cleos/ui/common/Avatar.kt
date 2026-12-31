@@ -19,8 +19,10 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.cleo.cleos.glass.LocalGlassPalette
 
+internal val LocalSquareChatAvatars = androidx.compose.runtime.compositionLocalOf { false }
+
 /**
- * A round picture, or before one is chosen, [letter] on the accent (see [avatarLetter]).
+ * A picture, or before one is chosen, [letter] on the accent (see [avatarLetter]).
  * On dark glass a thin light ring keeps a dark photo from dissolving into the glass. Light glass
  * gets none: there a white ring only looked like a frame around pictures with a light background.
  */
@@ -28,12 +30,13 @@ import com.cleo.cleos.glass.LocalGlassPalette
 fun Avatar(file: String?, letter: String, size: Dp, modifier: Modifier = Modifier) {
     val palette = LocalGlassPalette.current
     val c = appContainer()
+    val shape = if (LocalSquareChatAvatars.current) androidx.compose.foundation.shape.RoundedCornerShape(14) else CircleShape
     Box(
         modifier
             .size(size)
-            .clip(CircleShape)
+            .clip(shape)
             .background(palette.accent)
-            .then(if (palette.dark) Modifier.border(size * 0.04f, Color.White.copy(alpha = 0.3f), CircleShape) else Modifier),
+            .then(if (palette.dark) Modifier.border(size * 0.04f, Color.White.copy(alpha = 0.3f), shape) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         if (file != null) {

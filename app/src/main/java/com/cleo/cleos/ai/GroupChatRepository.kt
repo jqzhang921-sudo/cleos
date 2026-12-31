@@ -159,7 +159,8 @@ class GroupChatRepository(private val db: AppDatabase, private val settings: Set
         check(dao.beginReply(slot.id) == 1) { "这条通话回复已处理" }
         val s = settings.current()
         val model = target.modelFor(heard = true)
-        val key = secrets.key(model.baseUrl)?.takeIf { it.isNotBlank() } ?: error("请为这位 TA 配好通话模型和 Key")
+        val endpoint = client.endpoint(model.baseUrl, model.model, secrets)
+            ?: error(if (model.baseUrl == CHATGPT_ROUTE) "请先连接 ChatGPT 并授权使用套餐" else "请为这位 TA 配好通话模型和 Key")
         val history = dao.history(slot.groupId, slot.id, s.historySize.coerceIn(5, 100)).reversed()
         val notes = GroupMemoryRules.selected(slot.groupId, dao.memories(slot.groupId), history.lastOrNull { it.role == "user" }?.content.orEmpty())
         val sources = notes.mapNotNull { it.sourceMessageId }.distinct().mapNotNull { dao.message(it) }
@@ -168,7 +169,7 @@ class GroupChatRepository(private val db: AppDatabase, private val settings: Set
             GroupMemoryRules.context(slot.groupId, notes, history.lastOrNull { it.role == "user" }?.content.orEmpty(), sources), ZonedDateTime.now(),
             stickers = StickerBook(db.stickers().all().filter { images.file(it.file).isFile }),
             privateMemories = privateMemories(slot.groupId, target.id))
-        return client.stream(ApiEndpoint(model.baseUrl, key, model.model), messages, emptyList(), false)
+        return client.stream(endpoint, messages, emptyList(), false)
     }
 
     internal suspend fun saveCallReply(lease: CallLease, slot: GroupMessageEntity, text: String, ok: Boolean, cancelled: Boolean) {
@@ -395,7 +396,7 @@ class GroupChatRepository(private val db: AppDatabase, private val settings: Set
                 val unused = runCatching {
                     val s = settings.current()
                     val settingsFiles = (s.bubblePresets.flatMap { it.decoration.imageFiles() } + s.bubbleDecoration.imageFiles() +
-                        listOfNotNull(s.wallpaper, s.feedCover, s.userAvatar)).toSet()
+                        listOfNotNull(s.wallpaper, s.feedCover, s.feedBackground, s.userAvatar)).toSet()
                     approved.files.filter { it !in settingsFiles && !dao.mediaReferenced(it) }
                 }.getOrDefault(emptyList())
                 withContext(Dispatchers.IO) { images.delete(unused) }
@@ -446,7 +447,7 @@ class GroupChatRepository(private val db: AppDatabase, private val settings: Set
                 check(draft.file == file)
                 GroupVoiceRules.requireFile(draft.audio(), id, images.file(file))
                 val s = settings.current()
-                check(s.voiceBaseUrl.isNotBlank() && s.voiceModel.isNotBlank()) { "先在设置的「发语音」里配置转文字服务" }
+                check(Voice.ready(s)) { "先在设置的「发语音」里配置转文字服务" }
                 val text = GroupVoiceTranscription.run { transcribeVoice(s.voiceBaseUrl, s.voiceModel, images.file(file)) }
                 currentCoroutineContext().ensureActive()
                 gate.withLock {
@@ -512,7 +513,7 @@ class GroupChatRepository(private val db: AppDatabase, private val settings: Set
                 for (uri in uris) {
                     currentCoroutineContext().ensureActive()
                     withContext(NonCancellable) {
-                        val stored = images.import(uri, McpImages.MAX_EDGE, GroupUploadRules.prefix(id))
+                        val stored = images.importChatPicture(uri, McpImages.MAX_EDGE, GroupUploadRules.prefix(id))
                         created += MessageImage(stored.file, stored.width, stored.height, GroupUploadRules.SOURCE)
                     }
                 }
@@ -662,7 +663,8 @@ class GroupChatRepository(private val db: AppDatabase, private val settings: Set
             check(dao.members(slot.groupId).any { it.companionId == target && it.active }) { "这位 TA 已不在群里，不能继续回复" }
             val ta = db.companions().get(target) ?: error("这位 TA 已离开，不能继续回复")
             model = com.cleo.cleos.diagnostics.ToolDiagnosticStore.label(ta.apiModel)
-            val key = secrets.key(ta.apiBaseUrl)?.takeIf { it.isNotBlank() } ?: error("请先为${slot.speakerName}保存模型和 Key")
+            val endpoint = client.endpoint(ta.apiBaseUrl, ta.apiModel, secrets)
+                ?: error(if (ta.apiBaseUrl == CHATGPT_ROUTE) "请先连接 ChatGPT 并授权使用套餐" else "请先为${slot.speakerName}保存模型和 Key")
             val group = dao.group(slot.groupId) ?: error("这个群已不存在")
             val turn = dao.turn(requireNotNull(slot.turnId)) ?: error("这一轮已不存在")
             val s = TaVoices.effective(settings.current(), ta)
@@ -685,7 +687,7 @@ class GroupChatRepository(private val db: AppDatabase, private val settings: Set
             val candidates = GroupInterjectionRules.candidates(group, turn, anchor, target, dao.replies(turn.id),
                 roster, availableMembers, canInvite).filter { member ->
                 val other = db.companions().get(member.companionId)
-                other != null && other.apiModel.isNotBlank() && !secrets.key(other.apiBaseUrl).isNullOrBlank() &&
+                other != null && other.apiModel.isNotBlank() && client.endpoint(other.apiBaseUrl, other.apiModel, secrets) != null &&
                     !busyMember(member.companionId) && !privateBusy(member.companionId)
             }
             val specs = (if (groupTools != null) GroupToolRules.offered(s) else emptyList()) +
@@ -707,8 +709,13 @@ class GroupChatRepository(private val db: AppDatabase, private val settings: Set
                 privateMemories = privateMemories(slot.groupId, target))
                 .map { m -> m.copy(images = m.images.map { requireNotNull(pixels[it]) }) }
             _progress.update { it + (slot.id to GroupReplyProgress(System.nanoTime())) }
-            val text = GroupToolReply.reply(messages, specs, ta.deepThinking,
-                stream = { context, offered, thinking -> client.stream(ApiEndpoint(ta.apiBaseUrl, key, ta.apiModel), context, offered, thinking) },
+            val brief = GroupBrevity.requested(ta.persona, query)
+            val text = GroupToolReply.reply(messages, specs, ta.deepThinking && ta.apiBaseUrl != CHATGPT_ROUTE,
+                settings = s,
+                stream = { context, offered, thinking ->
+                    val events = client.stream(endpoint, context, offered, thinking)
+                    if (brief && !literalAllowed) GroupBrevity.limit(events) else events
+                },
                 execute = { call ->
                     currentCoroutineContext().ensureActive()
                     check(dao.members(slot.groupId).any { it.companionId == target && it.active } && db.companions().get(target) != null) { "这位 TA 已不在群里" }

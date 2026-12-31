@@ -18,10 +18,8 @@ import java.time.MonthDay
 import java.time.ZoneId
 
 /**
- * The kinds of thing a TA keeps in mind. Fixed, not free tags: left to choose freely, a
- * model files the same thing as a habit one day and as daily life the next, and months
- * later nothing lines up. Four are about the person; the fifth is about the TA, what they
- * did and found out about themselves, which is what makes them the same one from day to day.
+ * Built-in categories and names chosen by the person in the editor. The stored kind carries
+ * the custom name so the topic can travel through existing backup and restore paths.
  */
 object MemoryKinds {
     data class Kind(
@@ -52,15 +50,36 @@ object MemoryKinds {
         ),
     )
 
+    private const val CUSTOM = "custom:"
+    const val CUSTOM_NAME_MAX = 24
+
+    fun custom(name: String): Kind? {
+        if (name.any { it.isISOControl() || it.category == CharCategory.LINE_SEPARATOR || it.category == CharCategory.PARAGRAPH_SEPARATOR }) return null
+        val label = name.trim().replace(Regex("\\s+"), " ")
+        if (label.length !in 1..CUSTOM_NAME_MAX || label.any { it == ':' || it == '：' }) return null
+        val identity = MemoryRules.normalize(label)
+        if (all.any { identity == it.key || identity == MemoryRules.normalize(it.label) }) return null
+        return Kind("$CUSTOM$label", label, label, "用户自定义分类")
+    }
+
     fun of(key: String?): Kind? = all.firstOrNull { it.key == key }
+        ?: key?.takeIf(::isCustom)?.removePrefix(CUSTOM)?.let(::custom)?.takeIf { it.key == key }
+
+    fun categories(memories: List<MemoryEntity>): List<Kind> =
+        all + memories.asSequence().map { it.kind }.filter(::isCustom).distinct()
+            .mapNotNull(::of).sortedBy { it.label }.toList()
+
+    fun resolve(input: String?, memories: List<MemoryEntity>): Kind? {
+        val value = input?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        val identity = MemoryRules.normalize(value.removePrefix(CUSTOM))
+        return categories(memories).firstOrNull { it.key == value || MemoryRules.normalize(it.label) == identity }
+    }
+
+    fun isCustom(key: String): Boolean = key.startsWith(CUSTOM)
 
     fun order(key: String): Int = all.indexOfFirst { it.key == key }.let { if (it < 0) all.size else it }
 
-    /**
-     * Topics per kind. Bounded on purpose: a full kind makes the TA merge or drop instead of piling
-     * up. It was 5, until more room was asked for along with a longer persona; every topic's line
-     * goes with every message, so 10 and not more: 50 lines, a few thousand characters.
-     */
+    /** The TA consolidates existing topics once a kind reaches this automatic writing limit. */
     const val PER_KIND = 10
 
     /**
@@ -85,13 +104,13 @@ object MemoryKinds {
 object MemoryDigest {
     /**
      * How many characters of details a letter takes along. Everything, while it fits; a full
-     * memory (50 topics of 30 details) could run to hundreds of thousands. Past it, each topic
+     * memory could run to hundreds of thousands of characters. Past it, each topic
      * keeps its newest in an equal share, and what a topic with little doesn't use goes to the rest.
      */
     const val LETTER_DETAILS = 16_000
 
     private fun sorted(memories: List<MemoryEntity>) =
-        memories.sortedWith(compareBy<MemoryEntity> { MemoryKinds.order(it.kind) }.thenBy { it.createdAt }.thenBy { it.id })
+        memories.sortedWith(compareBy<MemoryEntity> { MemoryKinds.order(it.kind) }.thenBy { it.kind }.thenBy { it.createdAt }.thenBy { it.id })
 
     private fun line(m: MemoryEntity, zone: ZoneId): String = buildString {
         append(listOf(m.name.trim(), m.summary.trim()).filter { it.isNotEmpty() }.joinToString("："))
@@ -107,7 +126,7 @@ object MemoryDigest {
     fun forChat(memories: List<MemoryEntity>, zone: ZoneId): String? {
         if (memories.isEmpty()) return null
         return buildString {
-            append("你长期记着的事（关于对方，也关于你自己）。每行只说这条讲什么，不是内容本身；要说到具体内容，先用 memory 的 open 打开那条看细节，别照着摘要猜。")
+            append("这轮带来的长期记忆话题（关于对方，也关于你自己）。更多话题可向记忆工具查询。需要具体内容时，用 memory 的 open 打开对应的条目查看细节。")
             var kind: String? = null
             for (m in sorted(memories)) {
                 if (m.kind != kind) {
@@ -173,7 +192,7 @@ object MemoryDigest {
     /** When and how to write, as the person's earlier app worded it after much use. */
     const val RULES = "记东西是你自己的事，没有人会提醒你去记，都用 memory 这一个工具。" +
         "对方说了一件关于自己的事，而下次你会希望还知道，就当场记，别等聊完；不用等它显得重要：口味、习惯、忌讳、怎么称呼、在意什么、最近在忙什么，单看都小，攒起来才是你认识的这个人。" +
-        "一条是一个话题，不是流水账：先看已有的摘要，真属于某条已有话题的用 update 加细节，不然再开新的。「最近」那一类会过期，过期了要改。" +
+        "一条记忆对应一个话题。先看相关摘要，必要时用 search_topics 查已有话题。属于已有话题的用 update 加细节；确实是新话题才 remember。「最近」那一类会过期，过期了要改。" +
         "偶发小事留在聊天里；重要的共同经历可以记，归入合适的话题。你猜的不要当事实记，给自己的备注也不记。" +
         "回想旧事需要原话时，用 memory 的 search_history 按简短关键词或日期查自己的旧聊天，再用 open_message 核对上下文、说话人和时间，别凭前情提要补细节。" +
         "暂时的安排有明确日期才写 valid_from / valid_until；已结束的事用 temporal_state=past 留作经历，不能当现在的情况。没有日期就不猜，也不因时间久了擅自认定已经结束。" +
@@ -181,18 +200,38 @@ object MemoryDigest {
 }
 
 /**
- * The memory tool's four actions for one TA. A pinned topic is the person's word on it:
+ * The memory and recall actions for one TA. A pinned topic is the person's word on it:
  * the TA can read it but not change or delete it.
  */
 class MemoryBook(private val dao: MemoryDao, private val clock: () -> Long, private val history: MemoryHistory? = null,
     private val store: MemoryStore? = null) {
     suspend fun act(a: JsonObject, companionId: Long, conversationId: Long = 0): ToolOutcome = when (ToolArgs.text(a, "action")?.trim()?.lowercase()) {
         "open" -> open(a, companionId)
+        "search_topics" -> searchTopics(a, companionId)
         "remember" -> remember(a, companionId, conversationId)
         "update" -> update(a, companionId, conversationId)
         "forget" -> forget(a, companionId)
         "search_history", "open_message" -> (history ?: throw ToolFailure("旧聊天检索暂不可用。", "暂时查不到")).read(a, companionId, conversationId)
-        else -> throw ToolFailure("action 要是 open、remember、update、forget 之一。", "不知道要做什么")
+        else -> throw ToolFailure("请使用已列出的记忆操作。", "不知道要做什么")
+    }
+
+    private suspend fun searchTopics(a: JsonObject, companionId: Long): ToolOutcome {
+        val query = ToolArgs.text(a, "query").orEmpty().trim()
+        val existing = dao.allFor(companionId)
+        val category = ToolArgs.text(a, "category")?.let { raw ->
+            MemoryKinds.resolve(raw, existing) ?: throw ToolFailure("请提供这位 TA 已有的记忆分类。", "分类无效")
+        }
+        if (query.length > 100) throw ToolFailure("请给不超过 100 字的查找词。", "查找词太长")
+        if (query.isEmpty() && category == null) {
+            val kinds = MemoryKinds.categories(existing).joinToString("\n") { "${it.key} · ${it.label}" }
+            return ToolOutcome("这位 TA 的记忆分类\n$kinds", "查看了记忆分类")
+        }
+        val candidates = existing.filter { category == null || it.kind == category.key }
+        val matches = if (query.isBlank()) candidates.sortedByDescending { it.updatedAt }.take(6)
+            else MemoryRecallRanking.related(candidates, MemoryRecallRanking.terms(query), emptyMap())
+        val result = MemoryDigest.forChat(matches, ZoneId.systemDefault())
+            ?: "这次没找到相关话题。可以换一个较短的词，或查旧聊天原话。"
+        return ToolOutcome(result, "找了找记忆话题")
     }
 
     private suspend fun find(a: JsonObject, companionId: Long): MemoryEntity {
@@ -225,12 +264,12 @@ class MemoryBook(private val dao: MemoryDao, private val clock: () -> Long, priv
     }
 
     private suspend fun remember(a: JsonObject, companionId: Long, conversationId: Long): ToolOutcome {
-        val kind = MemoryKinds.of(ToolArgs.text(a, "category")?.trim())
-            ?: throw ToolFailure("category 要是 ${MemoryKinds.all.joinToString("、") { it.key }} 之一。", "没说记在哪一类")
+        val existing = dao.allFor(companionId)
+        val kind = MemoryKinds.resolve(ToolArgs.text(a, "category"), existing)
+            ?: throw ToolFailure("请使用这位 TA 已有的分类。可以先用 search_topics 查看分类。", "没说记在哪一类")
         val name = ToolArgs.text(a, "name")?.trim().orEmpty().take(NAME_MAX)
         val summary = ToolArgs.text(a, "summary")?.trim().orEmpty().take(SUMMARY_MAX)
         if (name.isEmpty() || summary.isEmpty()) throw ToolFailure("remember 要给 name 和 summary。", "没写名字或摘要")
-        val existing = dao.allFor(companionId)
         val same=existing.filter { it.kind==kind.key && MemoryRules.normalize(it.name)==MemoryRules.normalize(name) }
         if (same.isNotEmpty()) {
             val m=same.singleOrNull() ?: throw ToolFailure("有多条同名话题，请先 open 核对，再用 update。", "需要核对同名话题")
@@ -276,8 +315,9 @@ class MemoryBook(private val dao: MemoryDao, private val clock: () -> Long, priv
         if (m.pinned) throw ToolFailure("这条是对方钉住的，你改不了：「${m.name}」。", "那条是钉住的")
         var next = m
         ToolArgs.text(a, "category")?.trim()?.takeIf { it.isNotEmpty() && it != m.kind }?.let { key ->
-            val kind = MemoryKinds.of(key) ?: throw ToolFailure("没有 $key 这一类。", "没有这一类")
-            if (dao.allFor(companionId).count { it.kind == kind.key } >= MemoryKinds.PER_KIND) {
+            val existing = dao.allFor(companionId)
+            val kind = MemoryKinds.resolve(key, existing) ?: throw ToolFailure("请使用这位 TA 已有的分类。", "没有这一类")
+            if (kind.key != m.kind && existing.count { it.kind == kind.key } >= MemoryKinds.PER_KIND) {
                 throw ToolFailure("「${kind.heading}」已经满了，换不过去。", "那一类记满了")
             }
             next = next.copy(kind = kind.key)

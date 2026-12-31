@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.chat
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,7 +26,7 @@ internal fun GroupToolsDialog(message: GroupMessageEntity, onDismiss: () -> Unit
         GlassSurface(Modifier.fillMaxWidth(), style = palette.card, contentPadding = PaddingValues(20.dp)) {
             Column(Modifier.heightIn(max = 580.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("${message.speakerName}的工具记录", color = palette.content, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Text("本次回复的工具记录，结果在这个群共享。长按文字可以选择复制；返回结果也可能包含错误提示。",
+                ExpandableHint("本次回复的工具记录，结果在这个群共享。长按文字可以选择复制；返回结果也可能包含错误提示。",
                     color = palette.contentSecondary, fontSize = 12.sp)
                 LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(trace.records, key = { it.id }) { record ->

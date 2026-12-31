@@ -175,3 +175,9 @@ This is a scoped increment to the historical inventory above, not a new audit of
 | ru.noties:jlatexmath-android:0.2.0 | GPL-2.0-or-later with upstream linking exception; bundled font licenses separate | message-rendering/jlatexmath-LICENSE.txt, jlatexmath-COPYING.txt, font license texts, PROVENANCE.txt and full v0.2.0 corresponding-source archive |
 
 The JLaTeXMath source archive preserves the upstream source, resources, build and license files. Cleos does not include the optional Greek/Cyrillic font artifacts. No ext-latex, WebView, HTML execution or remote-image plugin is added.
+
+## 0.42.25 ChatGPT 用量预览增量
+
+| Maven 坐标 | 许可 | 用途与来源 |
+| --- | --- | --- |
+| androidx.browser:browser:1.10.0 | Apache-2.0 | 以浏览器自定义标签页打开 ChatGPT 官方用量页。许可和版本见 [上游发布说明](https://developer.android.com/jetpack/androidx/releases/browser#1.10.0) 与制品 POM。 |

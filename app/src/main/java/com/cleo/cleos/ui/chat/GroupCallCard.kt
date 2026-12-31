@@ -29,7 +29,7 @@ import com.cleo.cleos.data.db.GroupMessageEntity
 /** Old transcripts need no rewrite; actions always receive the original stored message id. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun GroupCallCard(round: GroupChatItem.CallRound, epoch: Long, userAvatar: String?,
+internal fun GroupCallCard(round: GroupChatItem.CallRound, epoch: Long, userAvatar: String?, showAvatars: Boolean,
     onExpanded: () -> Unit, messageMenu: @Composable (GroupMessageEntity, Boolean, () -> Unit) -> Unit) {
     val palette = LocalGlassPalette.current
     val transcriptStyle = LocalChatType.current.small
@@ -83,7 +83,7 @@ internal fun GroupCallCard(round: GroupChatItem.CallRound, epoch: Long, userAvat
                             Box {
                             Row(Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClickLabel = "操作${name}的消息",
                                 onLongClick = { rowMenu = true }), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Avatar(if (row.role == "user") userAvatar else row.speakerAvatar,
+                                if (showAvatars) Avatar(if (row.role == "user") userAvatar else row.speakerAvatar,
                                     row.speakerEmoji ?: avatarLetter(name, "TA"), 24.dp)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(name + if (row.role == "user") " · 转写" else "", color = palette.contentSecondary, fontSize = 11.sp)

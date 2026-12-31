@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.TabScrollColumn
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
@@ -42,7 +43,7 @@ internal fun WorldTopicPage(ta: CompanionEntity?, seed: String, query: String, o
             TextButton(onClick = onPaste, enabled = ta != null) { Text("粘贴正文给 TA") }
             HorizontalDivider(color = p.contentSecondary.copy(alpha = .12f))
             Text("维基百科摘要", color = p.contentSecondary, fontSize = 13.sp)
-            Text("点击查找，会把上面的检索词发送到中文维基百科，最多获取 3 条导言摘要。不会发送聊天、用户记忆或整本笔记；检索本身不调用模型。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+            ExpandableHint("点击查找，会把上面的检索词发送到中文维基百科，最多获取 3 条导言摘要。不会发送聊天、用户记忆或整本笔记；检索本身不调用模型。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GlassButton(onClick = {
                     keyboard?.hide()
@@ -55,7 +56,7 @@ internal fun WorldTopicPage(ta: CompanionEntity?, seed: String, query: String, o
                     Text(if (busy) "停止阅读" else "让 TA 看看")
                 }
             }
-            Text("让 TA 看时，角色设定、少量近期随手本笔记、这些结果的标题、来源、检索词与所选摘要会发给 TA 配置的模型。与书房共用每天 ${WorldReading.DAILY} 次机会，今天已用 $used 次；失败或停止会退回。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
+            ExpandableHint("让 TA 看时，角色设定、少量近期随手本笔记、这些结果的标题、来源、检索词与所选摘要会发给 TA 配置的模型。与书房共用每天 ${WorldReading.DAILY} 次机会，今天已用 $used 次；失败或停止会退回。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp)
             (result ?: fetch?.takeIf { it.busy })?.message?.takeIf(String::isNotBlank)?.let { Text(it, color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp) }
             if (reading?.space == "outside" && reading.status.isNotBlank()) Text("最近一次窗外阅读：${reading.status}", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp)
         } }
@@ -68,6 +69,6 @@ internal fun WorldTopicPage(ta: CompanionEntity?, seed: String, query: String, o
             Text(if (article.readOffset == article.content.length) "TA 已看过这份摘要" else "尚未看完摘要", color = p.contentSecondary, fontSize = 12.sp)
             TextButton(onClick = { onOpen(article.id, article.readOffset) }) { Text("查看摘要与来源") }
         } }
-        item { Text("这里只查阅百科导言，未读取完整条目或图片，也不代表问题已经解决。中文维基百科文字按 CC BY-SA 4.0 等条款提供，原作者与修订记录可从每条来源查看。订阅源自主浏览仍只获取所选订阅源；自主续查需要在上方单独开启。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp) }
+        item { ExpandableHint("这里只查阅百科导言，未读取完整条目或图片，也不代表问题已经解决。中文维基百科文字按 CC BY-SA 4.0 等条款提供，原作者与修订记录可从每条来源查看。订阅源自主浏览仍只获取所选订阅源；自主续查需要在上方单独开启。", color = p.contentSecondary, fontSize = 12.sp, lineHeight = 20.sp) }
     }
 }

@@ -10,6 +10,7 @@ import com.cleo.cleos.data.encodeVoices
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okio.Buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,11 +18,48 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.time.LocalDateTime
 import java.time.ZoneId
 
 class SpeechTest {
     private fun obj(text: String) = Json.parseToJsonElement(text).jsonObject
+
+    @Test
+    fun deepSeekSynthesisUsesTheOfficialVoiceAndPcmRequest() {
+        val service = VoiceService.DeepSeek
+        val settings = AppSettings(speechEngine = service.key)
+        assertEquals(listOf("stella", "tide"), Speech.builtIn(service).map { it.id })
+        assertEquals("stella", Speech.voice(settings, service))
+        assertEquals("tide", Speech.voice(TaVoices.withVoice(settings, "tide"), service))
+        assertEquals("https://api.deepseek.com", Speech.keyAddress(settings, service))
+
+        val request = Speech.deepSeekRequest("test-key", "tide", "你好呀")
+        assertEquals("https://api.deepseek.com/v1/tools/tts", request.url.toString())
+        assertEquals("Bearer test-key", request.header("Authorization"))
+        val body = obj(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+        assertEquals(setOf("text", "voice_id", "format"), body.keys)
+        assertEquals("你好呀", body.getValue("text").jsonPrimitive.content)
+        assertEquals("tide", body.getValue("voice_id").jsonPrimitive.content)
+        assertEquals("pcm", body.getValue("format").jsonPrimitive.content)
+    }
+
+    @Test
+    fun deepSeekPcmBecomesACompleteWavFileForAndroid() {
+        val pcm = ByteArray(48_000) { it.toByte() }
+        val wav = Speech.deepSeekWav(pcm)
+        val header = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals("RIFF", String(wav, 0, 4))
+        assertEquals("WAVE", String(wav, 8, 4))
+        assertEquals(wav.size - 8, header.getInt(4))
+        assertEquals(1, header.getShort(22).toInt())
+        assertEquals(24_000, header.getInt(24))
+        assertEquals(16, header.getShort(34).toInt())
+        assertEquals(pcm.size, header.getInt(40))
+        assertArrayEquals(pcm, wav.copyOfRange(44, wav.size))
+        assertThrows(SpeechException::class.java) { Speech.deepSeekWav(byteArrayOf(0)) }
+    }
 
     @Test
     fun settingsFromBeforeFindTheirService() {

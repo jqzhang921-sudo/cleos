@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.world
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import com.cleo.cleos.ui.common.TabScrollColumn
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -119,7 +120,7 @@ private fun AlbumContents(ta: CompanionEntity, top: Dp, bottom: Dp, options: Boo
         item(key = "intro") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("留几张照片，慢慢看", color = p.content, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                Text(if (schedule == null) "添加后先留在本机。点「让 TA 看」并确认后，才发送这一张照片和说明。" else "自主翻看已开启，也包括以后为这位 TA 新添加的照片；翻看时会发给当前模型。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp)
+                ExpandableHint(if (schedule == null) "添加后先留在本机。点「让 TA 看」，或在私聊中请 TA 看共享相册，选中的照片和说明会发给识图所用的模型。也可以请 TA 从相册发一张到聊天。" else "自主翻看已开启，翻看时会把照片发给当前模型。你也可以在私聊里请 TA 看共享相册，或从相册发一张照片。", color = p.contentSecondary, fontSize = 13.sp, lineHeight = 21.sp)
                 Text("${photos.size} / ${WorldAlbumData.MAX_PHOTOS} 张", color = p.contentSecondary, fontSize = 12.sp)
                 TextButton(onClick = {
                     pickerTa = ta.id; pickerCreated = ta.createdAt; pickerRevision = revision

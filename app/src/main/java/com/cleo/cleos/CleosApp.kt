@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.PowerManager
 import androidx.room.Room
 import androidx.room.withTransaction
+import com.cleo.cleos.ai.CHATGPT_ROUTE
 import com.cleo.cleos.ai.AiSelfAvatar
 import com.cleo.cleos.ai.Calls
 import com.cleo.cleos.ai.ChatClient
@@ -21,6 +22,7 @@ import com.cleo.cleos.ai.PhoneCalendar
 import com.cleo.cleos.ai.PhoneClock
 import com.cleo.cleos.ai.PhoneLocation
 import com.cleo.cleos.ai.PhoneMusic
+import com.cleo.cleos.data.saveSong
 import com.cleo.cleos.ai.McpClient
 import com.cleo.cleos.ai.McpHub
 import com.cleo.cleos.ai.Recaps
@@ -43,6 +45,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -84,7 +88,11 @@ class AppContainer(context: Context) {
         SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, error -> CrashLog.note(context, error) },
     )
 
-    val db: AppDatabase = Room.databaseBuilder(context, AppDatabase::class.java, "cleos.db").build()
+    val db: AppDatabase = Room.databaseBuilder(context, AppDatabase::class.java, "cleos.db")
+        .addMigrations(com.cleo.cleos.data.db.ConversationImportMigration)
+        .build()
+    internal val savings = com.cleo.cleos.data.Savings(db)
+    internal val wallet = com.cleo.cleos.data.Wallet(db, savings)
     val focus = com.cleo.cleos.focus.FocusRepository(context, db)
     val settings = SettingsRepository(context)
     val secrets = SecretStore(context)
@@ -100,13 +108,26 @@ class AppContainer(context: Context) {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    private val chatGptHttp = okhttp3.OkHttpClient.Builder()
+        .dns(com.cleo.cleos.ai.ChatGptDns())
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .build()
+    internal val chatGptAccount = com.cleo.cleos.ai.ChatGptAccount(secrets, chatGptHttp)
+    internal val chatGptUsage = com.cleo.cleos.data.ChatGptUsage(secrets)
+    internal val chatGptResponses = com.cleo.cleos.ai.ChatGptResponses(chatGptAccount, chatGptHttp, chatGptUsage)
+
     private val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "0"
 
     internal val updates = Updates(context, http, version)
 
     val companions = Companions(db, settings, secrets, images)
+    val coach = com.cleo.cleos.focus.AppCoach(context.applicationContext, appScope) { visible }
     val toolDiagnostics = com.cleo.cleos.diagnostics.ToolDiagnostics(context)
-    val chatClient = ChatClient(http, diagnostic = { toolDiagnostics.record(it) }, prepare = { request, url ->
+    val chatClient = ChatClient(http, chatGpt = chatGptResponses, diagnostic = { toolDiagnostics.record(it) }, prepare = { request, url ->
         com.cleo.cleos.network.EndpointTransport.prepare(request, url, httpPermissions.allowed(url))
     })
     val focusCompanion by lazy { com.cleo.cleos.focus.FocusCompanion(db, secrets::key, secrets::revision,
@@ -125,6 +146,9 @@ class AppContainer(context: Context) {
     // Typed: its note_for_later reaches [later], which is made further down from what uses this.
     val memoryStore = com.cleo.cleos.data.MemoryStore(db)
     val memoryOrganizer by lazy { com.cleo.cleos.ai.MemoryOrganizer(db,memoryStore,settings,secrets,chatClient) }
+    internal val deepSeekMemory by lazy {
+        com.cleo.cleos.ai.DeepSeekMemory(db, memoryStore, settings, secrets, chatClient)
+    }
     val tools: ToolBox = ToolBox(
         db.todos(),
         db.diary(),
@@ -141,6 +165,8 @@ class AppContainer(context: Context) {
         alarms = PhoneClock(context) { visible },
         calendar = calendar,
         music = music,
+        readPlaylist = { id -> settings.current().playlists[id.toString()].orEmpty() },
+        saveTrack = { id, song, note -> settings.update { it.saveSong(id, song, note, fromTa = true) } },
         patBack = { id, suffix -> chat.patBack(id, suffix) },
         reactBack = { conversation, message, emoji, remove -> chat.reactBack(conversation, message, emoji, remove) },
         planVisit = { conversation, minutes -> freeTopics.propose(conversation, minutes) },
@@ -148,6 +174,7 @@ class AppContainer(context: Context) {
         feedActions = com.cleo.cleos.ai.FeedActions(db.feed(), { id -> db.companions().get(id) != null },
             { action -> db.withTransaction { action() } }),
         photos = com.cleo.cleos.ai.PhotoBook(photoSource, diagnostic = { toolDiagnostics.record(it) }),
+        imageGenerator = com.cleo.cleos.ai.ImageGenerator(http, secrets) { httpPermissions.allowed(it) },
         requestCall = { conversation,ta,reason -> incomingCalls.request(conversation,ta,reason).id },
         phoneStatus = com.cleo.cleos.ai.GuardedPhoneStatus(com.cleo.cleos.ai.PhoneStatusReader(context)) { settings.current().tools },
         worldRecall = { args, ta, publicOnly -> db.withTransaction {
@@ -166,8 +193,18 @@ class AppContainer(context: Context) {
         permitted = { server -> com.cleo.cleos.network.EndpointTransport.httpOrigin(server.url) == null || httpPermissions.allowed(server.url, server.id) },
     )
     val transcriber = Transcriber(http, secrets)
-    val translations by lazy { com.cleo.cleos.data.MessageTranslations(db, secrets::key, secrets::revision,
-        com.cleo.cleos.ai.MessageTranslator(chatClient), appScope, privateBusy = { chat.busy(it) || chat.isTyping(it) }) }
+    val translations by lazy {
+        com.cleo.cleos.data.MessageTranslations(
+            db,
+            endpointFor = { url, model -> chatClient.endpoint(url, model, secrets) },
+            connectionRevision = { url ->
+                if (url == CHATGPT_ROUTE) chatGptAccount.readyProfileId().orEmpty() else secrets.revision(url)
+            },
+            translator = com.cleo.cleos.ai.MessageTranslator(chatClient),
+            scope = appScope,
+            privateBusy = { chat.busy(it) || chat.isTyping(it) },
+        )
+    }
     val speaker = Speaker(images, http, secrets)
 
     /** The TA's voice messages beside the ear, on headphones. */
@@ -184,6 +221,11 @@ class AppContainer(context: Context) {
         interrupted = { followUps.cancel(it); freeTopics.interrupt(it); feedVisits.interrupt(it); incomingCalls.cancelForConversation(it) },
         activities = wakeActivities,
         listening = { Listening(music, lyrics).line() },
+        memoryEmbeddings = com.cleo.cleos.ai.MemoryEmbeddings(http, secrets),
+        sharedAlbum = { worldAlbum },
+        albumGalleryAllowed = { worldAlbumGallery.automaticAllowed(it) },
+        linkedAlbum = { worldAlbumGallery },
+        coach = coach,
     )
     val stickers = Stickers(context, db, images)
     val groupChat = com.cleo.cleos.ai.GroupChatRepository(db, settings, secrets, chatClient, images, appScope,
@@ -201,7 +243,8 @@ class AppContainer(context: Context) {
 
     /** Phone calls with a TA. */
     val calls = Calls(context, db, chat, companions, settings, transcriber, speaker, appScope,
-        diagnostic={toolDiagnostics.record(it)})
+        diagnostic={toolDiagnostics.record(it)},
+        nativeHttp = http.newBuilder().followRedirects(false).followSslRedirects(false).build())
     val groupCalls = com.cleo.cleos.ai.GroupCalls(context, db, groupChat, chat, settings, secrets, transcriber, speaker, appScope,
         diagnostic = { toolDiagnostics.record(it) })
     val world: com.cleo.cleos.data.WorldLibrary by lazy {
@@ -254,6 +297,7 @@ class AppContainer(context: Context) {
     val minimizedGroupCall = MutableStateFlow<Long?>(null)
     fun showCall() {
         minimizedGroupCall.value = null
+        calls.state.value?.takeIf { it.minimized }?.let { calls.setMinimized(it.session, false) }
         if (groupCalls.state.value != null) toolDiagnostics.record("event=group_call_ui route=group_call result=show_requested")
     }
     fun minimizeGroupCall() {
@@ -261,6 +305,11 @@ class AppContainer(context: Context) {
             minimizedGroupCall.value = it.session
             toolDiagnostics.record("event=group_call_ui route=group_call result=minimize_requested")
         }
+    }
+
+    fun minimizePrivateCall() {
+        val call = calls.state.value ?: return
+        if (calls.setMinimized(call.session, true)) openConversation(call.conversationId)
     }
 
     /** Whether the app is on screen (MainActivity, between onStart and onStop). */
@@ -296,9 +345,11 @@ class AppContainer(context: Context) {
         activities = wakeActivities,
         showing = { id -> visible && chatOnScreen == id },
         onEnabled = { later.wantsNotifications.value = true })
-    val letters = Letters(db, settings, secrets, chatClient, appScope, written = { later.letterWritten(it) })
+    val quietMusic = com.cleo.cleos.ai.QuietMusic(this, context)
+
+    val letters = Letters(db, settings, secrets, chatClient, appScope, written = { later.letterWritten(it) }, busy = chat::busy)
     val instantLetters = com.cleo.cleos.data.InstantLetters(db, settings)
-    val feedVisits = com.cleo.cleos.ai.FeedVisits(context, db, feedAi, chat, secrets, appScope, wakeActivities, groupChat::busyMember)
+    val feedVisits = com.cleo.cleos.ai.FeedVisits(context, db, feedAi, chat, appScope, wakeActivities, groupChat::busyMember)
 
     /** Where a tapped notification leads, until a screen has gone there. */
     val opening = MutableStateFlow<Opening?>(null)
@@ -318,6 +369,8 @@ class AppContainer(context: Context) {
     }
 
     init {
+        appScope.launch { quietMusic.follow() }
+        translations.followAutomatic(settings.settings)
         // Also removes a stale timer notification immediately after a backup replaces the DB.
         appScope.launch { focus.active.collect { focus.reconcile() } }
         // The first TA is made from the old settings before anything asks who is being talked to.
@@ -334,6 +387,10 @@ class AppContainer(context: Context) {
         }
         // Notes still waiting and letters on their way get their background work back, if it was lost.
         later.reconcile()
+        appScope.launch {
+            settings.settings.map { s -> s.holidayLetters.values.any { it.enabled } }
+                .distinctUntilChanged().collect { com.cleo.cleos.ai.HolidayWorker.schedule(context, it) }
+        }
         followUps.restore()
         freeTopics.restore()
         feedVisits.restore()

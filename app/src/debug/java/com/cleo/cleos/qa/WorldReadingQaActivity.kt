@@ -128,6 +128,24 @@ class WorldReadingQaActivity : ComponentActivity() {
             library.cancel(owner.id); launched.await()
             check(db.world().article(7)!!.readOffset == 47340 && db.world().state(owner.id)!!.attempts == 0)
             checks += "cancelling a long read refunds quota and preserves prior confirmed offset"
+
+            for (part in 1..2) {
+                val text = "Synthetic text for volume $part"
+                db.world().add(WorldArticleEntity(
+                    id = 7L + part, companionId = owner.id, title = "Shelf fixture - Part $part of 2",
+                    source = "EPUB 提取文字 · Shelf fixture Part $part.epub · QA", content = text,
+                    fingerprint = WorldReading.fingerprint(text), createdAt = part.toLong(),
+                ))
+            }
+            val selected = WorldShelfSummary.from(owner.id, db.world().articles(owner.id)).books.single { it.grouped }
+            selected.parts.forEach { library.bookmark(owner.id, owner.createdAt, it.id, it.fingerprint, 0, "QA") }
+            val revision = library.revision()
+            check(runCatching { library.deleteShelfBook(owner.id, owner.createdAt, revision, selected.copy(parts = selected.parts.take(1))) }.isFailure)
+            check(selected.parts.all { db.world().article(it.id) != null })
+            library.deleteShelfBook(owner.id, owner.createdAt, revision, selected)
+            check(selected.parts.all { db.world().article(it.id) == null } && db.world().bookmarks(owner.id).isEmpty())
+            check(db.world().article(7)?.readOffset == 47340 && db.world().notes(owner.id).isNotEmpty())
+            checks += "shelf deletion rejects a stale selection, removes all selected volumes and bookmarks, and preserves the other book"
         } finally {
             scheduler.stopAll(); library.stopAll(); secrets.setKey(base, null); db.close()
             http.dispatcher.executorService.shutdownNow(); http.connectionPool.evictAll()

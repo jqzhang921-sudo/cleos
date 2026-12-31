@@ -21,6 +21,7 @@ data class EnvelopeSnapshot(
     val decoration: String = "none",
     val sealMark: String = "信",
     val paperPattern: String = "plain",
+    val finish: Finish = Finish(), val sheet: Sheet = Sheet(),
 )
 
 object InstantLetterData {
@@ -32,7 +33,7 @@ object InstantLetterData {
     fun theme(raw: String?): EnvelopeSnapshot? = raw?.let { runCatching { json.decodeFromString<EnvelopeSnapshot>(it) }.getOrNull() }
         ?.takeIf { it.id.length in 1..100 && it.version > 0 && it.name.length <= 100 &&
             listOf(it.envelope, it.paper, it.ink, it.seal, it.envelopeInk).all { c -> c in 0..0xFFFFFFFFL && (c ushr 24) == 255L } &&
-            it.flap in EnvelopeThemes.FLAPS && it.decoration in EnvelopeThemes.DECORATIONS && it.sealMark in EnvelopeThemes.SEALS && it.paperPattern in EnvelopeThemes.PAPERS }
+            it.finish.valid() && it.sheet.valid() && it.flap in EnvelopeThemes.FLAPS && it.decoration in EnvelopeThemes.DECORATIONS && it.sealMark in EnvelopeThemes.SEALS && it.paperPattern in EnvelopeThemes.PAPERS }
 
     fun content(letter: LetterEntity, maximum: Int = 12_000): String = buildString {
         append("（信件 #${letter.id} · ${if (letter.author == LetterEntity.AUTHOR_ME) "对方寄给你的" else "你寄出的"}）\n")
@@ -44,9 +45,13 @@ object InstantLetterData {
         if (letter.content.length > end) append("\n（正文较长，此处显示前 $end 字；其余正文仍保存在信件中。）")
     }
 
+    private fun linkable(l: LetterEntity) = l.sourceType == LetterEntity.INSTANT ||
+        (l.sourceType == LetterEntity.RETROSPECTIVE && l.author == LetterEntity.AUTHOR_AI &&
+            l.chatPosted && l.deliverAt != null && l.envelope != null)
+
     /** Resolve at the boundary, never copy the canonical body into stored chat messages. */
     fun resolve(rows: List<MessageEntity>, letters: List<LetterEntity>, owner: Long, now: Long = System.currentTimeMillis()): List<MessageEntity> {
-        val valid = letters.filter { it.companionId == owner && it.sourceType == LetterEntity.INSTANT && !it.draft &&
+        val valid = letters.filter { it.companionId == owner && linkable(it) && !it.draft &&
             (it.author == LetterEntity.AUTHOR_ME || (it.deliverAt ?: Long.MAX_VALUE) <= now) }.associateBy { it.id }
         return rows.map { m ->
             if (m.letterId == null) m else valid[m.letterId]
@@ -74,7 +79,7 @@ object InstantLetterData {
         }
         messages.filter { it.letterId != null }.forEach { m ->
             val l = requireNotNull(byId[m.letterId]) { "聊天关联的信件不存在" }
-            require(l.sourceType == LetterEntity.INSTANT && !l.draft && owners[m.conversationId] == l.companionId &&
+            require(linkable(l) && !l.draft && owners[m.conversationId] == l.companionId &&
                 m.role == (if (l.author == LetterEntity.AUTHOR_ME) "user" else "assistant") && m.content.isEmpty() &&
                 m.note == null && m.feedShare == null && m.images == null && m.audio == null && m.call == null && m.toolCalls == null) { "信件与聊天的关联无效" }
         }
@@ -109,12 +114,14 @@ class InstantLetters(private val db: AppDatabase, private val settings: Settings
     data class Sent(val letter: LetterEntity, val message: MessageEntity, val fresh: Boolean)
     data class AiSent(val letterId: Long, val fresh: Boolean)
 
-    suspend fun chooseEnvelope(id: Long, owner: Long, themeId: String): LetterEntity = editing.withLock {
+    suspend fun chooseEnvelope(id: Long, owner: Long, themeId: String, paper: EnvelopeSnapshot? = null): LetterEntity = editing.withLock {
         db.withTransaction {
             val row = db.letters().get(id) ?: error("草稿已不存在")
             check(row.companionId == owner && row.sourceType == LetterEntity.INSTANT && row.draft) { "已寄出的信件样式不能修改" }
             val theme = EnvelopeThemes.installed(settings?.current() ?: AppSettings()).firstOrNull { it.id == themeId } ?: error("信封主题已不存在")
-            row.copy(envelope = InstantLetterData.encode(theme)).also { db.letters().update(it) }
+            val paired = paper?.let { Stationery.pair(theme,it) } ?: theme
+            require(EnvelopeThemes.valid(paired))
+            row.copy(envelope = InstantLetterData.encode(paired)).also { db.letters().update(it) }
         }
     }
 

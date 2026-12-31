@@ -55,20 +55,27 @@ fun FavoritesHomeCard(companionId: Long, onOpen: () -> Unit) {
 }
 
 @Composable
-fun FavoritesScreen(onBack: () -> Unit, onOpen: (Long) -> Unit) {
+fun FavoritesScreen(onBack: () -> Unit, onOpen: (Long) -> Unit, worksOnly: Boolean = false) {
     val c = appContainer()
     val p = LocalGlassPalette.current
     val scope = rememberCoroutineScope()
     val ta by c.companions.current.collectAsStateWithLifecycle(null)
-    val entries by remember(ta?.id) { ta?.let { c.db.favorites().observeFor(it.id) } ?: flowOf(emptyList()) }
-        .collectAsStateWithLifecycle(emptyList())
-    var query by rememberSaveable(ta?.id) { mutableStateOf("") }
+    val owner = ta?.id ?: return
+    val loaded by remember(owner) { c.db.favorites().observeFor(owner) }
+        .collectAsStateWithLifecycle<List<FavoriteEntity>?>(null)
+    val all = loaded ?: return
+    val entries = remember(all, worksOnly) {
+        if (!worksOnly) all else all.filter { entry ->
+            FavoriteContent.decode(entry.parts).any { it.creation() != null }
+        }
+    }
+    var query by rememberSaveable(owner) { mutableStateOf("") }
     val shown = remember(entries, query) { entries.filter { FavoriteContent.matches(it, query) } }
     val snack = remember { SnackbarHostState() }
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + TopBarHeight
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     GlassPage(overlay = { page ->
-        GlassTopBar("收藏", page, subtitle = ta?.name?.ifBlank { "TA" },
+        GlassTopBar(if (worksOnly) "收藏的作品" else "收藏", page, subtitle = ta?.name?.ifBlank { "TA" },
             leading = { GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, page) })
         SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom))
     }) {
@@ -85,7 +92,8 @@ fun FavoritesScreen(onBack: () -> Unit, onOpen: (Long) -> Unit) {
             }
             if (shown.isEmpty()) item("empty") {
                 GlassSurface(Modifier.fillMaxWidth(), contentPadding = PaddingValues(24.dp)) {
-                    Text(if (entries.isEmpty()) "还没有收藏。\n聊天里长按一句话，可以留下文字和语音；多选可以收起一段对话。"
+                    Text(if (entries.isEmpty() && worksOnly) "还没有收藏的作品。点聊天卡片上的「收藏作品」，以后就能从这里打开。"
+                        else if (entries.isEmpty()) "还没有收藏。\n聊天里长按一句话，可以留下文字和语音；多选可以收起一段对话。"
                         else "没有找到，换个词试试。", color = p.contentSecondary, lineHeight = 24.sp)
                 }
             }
@@ -137,7 +145,8 @@ private fun FavoriteCard(entry: FavoriteEntity, onOpen: () -> Unit, onRemove: ()
 private fun preview(part: FavoritePart): String = buildString {
     part.audio?.let { append("语音 · ${(it.ms / 1000).coerceAtLeast(1)} 秒  ") }
     if (part.images.isNotEmpty()) append("[图片] ")
-    append(StickerText.plain(part.text))
+    val work = part.creation()
+    append(if (work == null) StickerText.plain(part.text) else "作品 · " + work.title)
 }
 
 @Composable
@@ -188,13 +197,14 @@ fun FavoriteScreen(id: Long, onBack: () -> Unit, onFound: () -> Unit, onImage: (
             items(parts, key = { it.messageId }) { part ->
                 Column {
                     if (part.gapBefore) Text("···", Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp), color = p.contentSecondary)
+                    val work = remember(part) { part.creation() }
                     val mine = part.role == "user"
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
                         if (settings.chatAvatars && !mine) {
                             Avatar(ta?.avatar, ta?.avatarEmoji ?: avatarLetter(part.name, "TA"), 32.dp)
                             Spacer(Modifier.width(8.dp))
                         }
-                        Column(Modifier.fillMaxWidth(0.78f), horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+                        Column(Modifier.fillMaxWidth(if (work != null) 1f else 0.78f), horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
                             verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(part.name, color = p.contentSecondary, fontSize = 11.sp)
                             GlassSurface(shape = GlassShape.Rounded(20.dp), style = if (mine) p.bubbleMine else p.bubble,
@@ -211,7 +221,11 @@ fun FavoriteScreen(id: Long, onBack: () -> Unit, onFound: () -> Unit, onImage: (
                                         AsyncImage(c.images.file(pic.file), "收藏的图片", contentScale = ContentScale.Fit,
                                             modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(12.dp)).clickable { onImage(pic.file) })
                                     }
-                                    if (part.text.isNotBlank()) Text(StickerText.plain(part.text), color = if (mine) p.mineContent else p.content, fontSize = 15.sp, lineHeight = 24.sp)
+                                    if (work != null) {
+                                        Text(work.title, color = p.content, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                                        if (work.intro.isNotBlank()) Text(work.intro, color = p.content)
+                                        com.cleo.cleos.ui.chat.CreationPlayer(work.card as com.cleo.cleos.ai.Creation, work.title, part.messageId)
+                                    } else if (part.text.isNotBlank()) Text(StickerText.plain(part.text), color = if (mine) p.mineContent else p.content, fontSize = 15.sp, lineHeight = 24.sp)
                                 }
                             }
                         }
@@ -238,7 +252,6 @@ fun FavoriteScreen(id: Long, onBack: () -> Unit, onFound: () -> Unit, onImage: (
                             if (source == null) snack.showSnackbar("原对话已不存在，收藏仍然留在这里") else {
                                 c.settings.setCurrentCompanion(e.companionId)
                                 c.chat.show(source)
-                                c.opening.value = com.cleo.cleos.Opening.Chat(source.conversationId)
                                 onFound()
                             }
                         }

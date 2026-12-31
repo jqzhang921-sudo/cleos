@@ -180,13 +180,22 @@ internal object CropMath {
     const val MAX_ZOOM = 6f
 
     /** The scale at which the picture just covers the circle. */
-    fun coverScale(w: Int, h: Int, diameter: Float): Float = max(diameter / w, diameter / h)
+    fun coverScale(w: Int, h: Int, frameWidth: Float, frameHeight: Float = frameWidth): Float =
+        max(frameWidth / w, frameHeight / h)
 
     /** How far the picture may move before the circle would reach past its edge. */
-    fun clamp(dx: Float, dy: Float, w: Int, h: Int, diameter: Float, scale: Float): Pair<Float, Float> {
-        val maxX = ((w * scale - diameter) / 2f).coerceAtLeast(0f)
-        val maxY = ((h * scale - diameter) / 2f).coerceAtLeast(0f)
+    fun clamp(dx: Float, dy: Float, w: Int, h: Int, frameWidth: Float, scale: Float, frameHeight: Float = frameWidth): Pair<Float, Float> {
+        val maxX = ((w * scale - frameWidth) / 2f).coerceAtLeast(0f)
+        val maxY = ((h * scale - frameHeight) / 2f).coerceAtLeast(0f)
         return dx.coerceIn(-maxX, maxX) to dy.coerceIn(-maxY, maxY)
+    }
+
+    fun sourceRect(w: Int, h: Int, frameWidth: Float, frameHeight: Float, scale: Float, dx: Float, dy: Float): Rect {
+        val width = (frameWidth / scale).coerceAtMost(w.toFloat())
+        val height = (frameHeight / scale).coerceAtMost(h.toFloat())
+        val left = ((w - width) / 2f - dx / scale).coerceIn(0f, w - width)
+        val top = ((h - height) / 2f - dy / scale).coerceIn(0f, h - height)
+        return Rect(left, top, left + width, top + height)
     }
 
     data class Square(val left: Int, val top: Int, val size: Int)

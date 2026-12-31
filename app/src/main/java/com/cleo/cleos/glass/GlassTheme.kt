@@ -68,6 +68,10 @@ data class GlassPalette(
 ) {
     val bubble: GlassStyle get() = parts[GlassPart.Bubble] ?: surface
     val card: GlassStyle get() = parts[GlassPart.Card] ?: surface
+    /** Floating controls need enough frost to obscure the text underneath. */
+    val floatingPanel: GlassStyle get() = card.run {
+        copy(blur = maxOf(blur, 16.dp), tint = tint.copy(alpha = maxOf(tint.alpha, 0.60f)))
+    }
     val topBar: GlassStyle get() = parts[GlassPart.TopBar] ?: chrome
     val tabBar: GlassStyle get() = parts[GlassPart.TabBar] ?: chrome
     val input: GlassStyle get() = parts[GlassPart.Input] ?: bar

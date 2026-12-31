@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.rememberCoroutineScope
 import com.cleo.cleos.data.MemoryRules
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.flowOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -82,6 +83,8 @@ class MemoryEditViewModel(private val c: AppContainer, startId: Long) : ViewMode
     var companionId by mutableLongStateOf(0L)
         private set
     var kind by mutableStateOf("profile")
+        private set
+    var customCategoryName by mutableStateOf<String?>(null)
     var name by mutableStateOf("")
     var summary by mutableStateOf("")
     val details = mutableStateListOf<String>()
@@ -97,6 +100,17 @@ class MemoryEditViewModel(private val c: AppContainer, startId: Long) : ViewMode
         private set
     var problem by mutableStateOf<String?>(null)
         private set
+
+    fun chooseCategory(key: String) {
+        kind = key
+        customCategoryName = null
+        problem = null
+    }
+
+    fun addCategory() {
+        if (customCategoryName == null) customCategoryName = ""
+        problem = null
+    }
 
     init {
         viewModelScope.launch {
@@ -153,14 +167,22 @@ class MemoryEditViewModel(private val c: AppContainer, startId: Long) : ViewMode
         if(n.isEmpty() || line.isEmpty()) {problem="话题和一句话不能为空";return}
         val base=draft().copy(name=n,summary=line,details=MemoryDetails.encode(MemoryRules.unique(details.toList())))
         val previous=original
-        if(previous!=null && base==previous) {then();return}
+        val requestedCategory = customCategoryName
+        if(requestedCategory==null && previous!=null && base==previous) {then();return}
         busy=true;problem=null
         viewModelScope.launch {
             try {
                 val now=System.currentTimeMillis()
-                val next=base.copy(source=MemoryEntity.SOURCE_ME,createdAt=previous?.createdAt ?: now,updatedAt=now)
+                val selected = if (requestedCategory == null) kind else {
+                    (MemoryKinds.resolve(requestedCategory, c.db.memories().allFor(companionId)) ?: MemoryKinds.custom(requestedCategory))
+                        ?.key ?: throw IllegalArgumentException("请填写有效的分类名，最多 ${MemoryKinds.CUSTOM_NAME_MAX} 字")
+                }
+                val categorized = base.copy(kind = selected)
+                if (categorized == previous) { then(); return@launch }
+                val next=categorized.copy(source=MemoryEntity.SOURCE_ME,createdAt=previous?.createdAt ?: now,updatedAt=now)
                 val event=c.memoryStore.write(companionId,listOfNotNull(previous),listOf(next),"manual","user")
                 original=MemoryRules.decode(event.afterRows).single();id=original!!.id
+                chooseCategory(selected)
                 then()
             } catch(e:CancellationException) {throw e}
             catch(e:Exception) {problem=e.message ?: "未保存记忆"}
@@ -179,6 +201,9 @@ fun MemoryEditScreen(id: Long, onBack: () -> Unit, onFound: () -> Unit = {}) {
     val palette = LocalGlassPalette.current
     val density = LocalDensity.current
     val companions by remember { c.companions.all }.collectAsStateWithLifecycle(emptyList())
+    val memories by remember(vm.companionId) {
+        if (vm.companionId > 0) c.db.memories().observeFor(vm.companionId) else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(emptyList())
     val ta = companions.firstOrNull { it.id == vm.companionId }?.name?.trim()?.ifEmpty { null } ?: "TA"
     var confirmDelete by remember { mutableStateOf(false) }
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -217,12 +242,22 @@ fun MemoryEditScreen(id: Long, onBack: () -> Unit, onFound: () -> Unit = {}) {
                 contentPadding = PaddingValues(16.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    // Wrapping, not scrolling sideways: all five kinds in sight, none hidden past the edge.
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (k in MemoryKinds.all) {
+                        for (k in MemoryKinds.categories(memories)) {
                             val label = if (k.key == "self") "${ta}自己的事" else k.label
-                            Pill(label, selected = vm.kind == k.key) { vm.kind = k.key }
+                            Pill(label, selected = vm.customCategoryName == null && vm.kind == k.key) { vm.chooseCategory(k.key) }
                         }
+                        Pill("自定义分类", selected = vm.customCategoryName != null, onClick = vm::addCategory)
+                    }
+                    vm.customCategoryName?.let { label ->
+                        OutlinedTextField(
+                            value = label,
+                            onValueChange = { vm.customCategoryName = it.take(MemoryKinds.CUSTOM_NAME_MAX) },
+                            label = { Text("分类名称") },
+                            supportingText = { Text("随这条记忆一起保存") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                     OutlinedTextField(
                         value = vm.name,
@@ -236,7 +271,7 @@ fun MemoryEditScreen(id: Long, onBack: () -> Unit, onFound: () -> Unit = {}) {
                         value = vm.summary,
                         onValueChange = { vm.summary = it.take(120) },
                         label = { Text("一句话") },
-                        placeholder = { Text("这条讲什么；$ta 每次都看得到这一句") },
+                        placeholder = { Text("这条记忆讲什么") },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

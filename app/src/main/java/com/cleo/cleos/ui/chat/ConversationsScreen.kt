@@ -60,6 +60,7 @@ fun ConversationsScreen(onBack: () -> Unit, onSearch: () -> Unit, onGroup: (Long
     val c = appContainer()
     val palette = LocalGlassPalette.current
     // Only the current TA's: each TA's conversations are theirs alone.
+    val displaySettings by c.settings.settings.collectAsStateWithLifecycle(null)
     val ta by remember { c.companions.current }.collectAsStateWithLifecycle(null)
     val conversations by remember(ta?.id) {
         ta?.let { c.db.conversations().observeFor(it.id) } ?: kotlinx.coroutines.flow.flowOf(emptyList())
@@ -75,26 +76,46 @@ fun ConversationsScreen(onBack: () -> Unit, onSearch: () -> Unit, onGroup: (Long
     var creating by remember { mutableStateOf(false) }
     var groupProblem by remember { mutableStateOf<String?>(null) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var openingPrivate by remember { mutableStateOf(false) }
+    var privateProblem by remember { mutableStateOf<String?>(null) }
+
+    fun openPrivate(select: suspend () -> Long) {
+        if (openingPrivate) return
+        openingPrivate = true
+        privateProblem = null
+        scope.launch {
+            try {
+                c.settings.setCurrentConversation(select())
+                onBack()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                privateProblem = "对话没能打开，请再试一次"
+            } finally {
+                openingPrivate = false
+            }
+        }
+    }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
+    val profiles = remember(tas, displaySettings?.chatRemarks) { GroupProfiles(tas, displaySettings) }
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.cleo.cleos.ui.common.LocalSquareChatAvatars provides (displaySettings?.squareChatAvatars == true)
+    ) {
     GlassPage(
         overlay = { page ->
             GlassTopBar(
-                title = if (groupTab) "大家的群聊" else ta?.name?.takeIf { it.isNotBlank() }?.let { "和${it}的对话" } ?: "对话记录",
+                title = if (groupTab) "大家的群聊" else ta?.let { com.cleo.cleos.data.ChatNames.display(displaySettings, it) }?.takeIf { it.isNotBlank() }?.let { "和${it}的对话" } ?: "对话记录",
                 subtitle = "长按可以删除",
                 backdrop = page,
                 leading = { GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack, page) },
                 trailing = {
                     if (!groupTab) GlassIconButton(Icons.Rounded.Search, "查找聊天记录", onSearch, page)
-                    Spacer(Modifier.width(10.dp))
                     GlassIconButton(Icons.Rounded.AddComment, if (groupTab) "新建群聊" else "新对话", {
-                        if (groupTab) { groupProblem = null; newGroup = true } else { ta?.let { t ->
-                            c.appScope.launch { c.settings.setCurrentConversation(c.chat.newConversation(t.id)) }
-                        }
-                        onBack()
-                        }
+                        if (groupTab) { groupProblem = null; newGroup = true }
+                        else ta?.let { t -> openPrivate { c.chat.newConversation(t.id) } }
                     }, page)
                 },
             )
@@ -113,6 +134,7 @@ fun ConversationsScreen(onBack: () -> Unit, onSearch: () -> Unit, onGroup: (Long
                     com.cleo.cleos.ui.settings.Chip("群聊", groupTab) { groupTab = true }
                 }
             }
+            if (!groupTab) privateProblem?.let { problem -> item { Text(problem, color = palette.error) } }
             if (groupTab) {
                 groupProblem?.takeIf { !newGroup }?.let { error -> item { Text(error, color = palette.error) } }
                 if (groups.isEmpty()) item { Text("还没有群聊。点右上角，选几位 TA 一起聊聊。", color = palette.contentSecondary, modifier = Modifier.padding(16.dp)) }
@@ -121,7 +143,7 @@ fun ConversationsScreen(onBack: () -> Unit, onSearch: () -> Unit, onGroup: (Long
                     GlassSurface(Modifier.fillMaxWidth().combinedClickable(onClick = { onGroup(group.id) }, onLongClick = { confirmGroup = group }),
                         shape = GlassShape.Rounded(22.dp), contentPadding = PaddingValues(18.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) { members.filter { it.active }.take(4).forEach { member ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) { members.filter { it.active }.take(4).map(profiles::member).forEach { member ->
                                 com.cleo.cleos.ui.common.Avatar(member.avatar, member.emoji ?: com.cleo.cleos.ui.common.avatarLetter(member.name, "TA"), 24.dp)
                             } }
                             Column(Modifier.weight(1f)) {
@@ -137,10 +159,7 @@ fun ConversationsScreen(onBack: () -> Unit, onSearch: () -> Unit, onGroup: (Long
                     modifier = Modifier
                         .fillMaxWidth()
                         .combinedClickable(
-                            onClick = {
-                                c.appScope.launch { c.settings.setCurrentConversation(conv.id) }
-                                onBack()
-                            },
+                            onClick = { openPrivate { conv.id } },
                             onLongClick = { confirm = conv },
                         ),
                     shape = GlassShape.Rounded(22.dp),
@@ -161,7 +180,7 @@ fun ConversationsScreen(onBack: () -> Unit, onSearch: () -> Unit, onGroup: (Long
         }
     }
 
-    if (newGroup) NewGroupDialog(tas, creating, groupProblem, { if (!creating) newGroup = false }) { name, ids ->
+    if (newGroup) NewGroupDialog(profiles.choices, creating, groupProblem, { if (!creating) newGroup = false }) { name, ids ->
         scope.launch {
             creating = true; groupProblem = null
             try { val id = c.groupChat.create(name, ids); newGroup = false; onGroup(id) }
@@ -191,5 +210,6 @@ fun ConversationsScreen(onBack: () -> Unit, onSearch: () -> Unit, onGroup: (Long
             },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } },
         )
+    }
     }
 }

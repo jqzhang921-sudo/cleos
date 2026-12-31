@@ -1,5 +1,6 @@
 package com.cleo.cleos.ui.settings
 
+import com.cleo.cleos.ui.common.ExpandableHint
 import android.app.NotificationManager
 import android.content.Intent
 import android.media.RingtoneManager
@@ -60,7 +61,7 @@ internal fun IncomingRingtoneSetting() {
                 }.onFailure { problem = "请到手机设置 → 应用 → Cleos → 通知 → TA 主动来电中设置" }
             }) { Text("选择铃声") }
         }
-        Text("在系统的来电通知设置中选择铃声、静音或振动，所有 TA 共用；前台和后台沿用同一设置，并受手机静音与勿扰设置控制。",
+        ExpandableHint("在系统的来电通知设置中选择铃声、静音或振动，所有 TA 共用；前台和后台沿用同一设置，并受手机静音与勿扰设置控制。",
             color = palette.contentSecondary, fontSize = 12.sp, lineHeight = 18.sp)
         problem?.let { Text(it, color = palette.error, fontSize = 12.sp, lineHeight = 18.sp) }
     }

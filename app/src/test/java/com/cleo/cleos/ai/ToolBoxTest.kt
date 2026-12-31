@@ -424,6 +424,7 @@ private class FakeTodos : TodoDao {
 }
 
 private class FakeDiary : DiaryDao {
+    override suspend fun latestOwnEntry(companionId: Long) = rows.filter { writtenBy(it, companionId) }.maxOfOrNull { it.createdAt }
     val rows = mutableListOf<DiaryEntryEntity>()
     private val newest get() = rows.sortedWith(compareByDescending<DiaryEntryEntity> { it.day }.thenByDescending { it.createdAt })
     override fun observeAll(): Flow<List<DiaryEntryEntity>> = flowOf(newest)

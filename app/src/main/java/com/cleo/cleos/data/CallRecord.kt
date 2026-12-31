@@ -10,7 +10,7 @@ import kotlinx.serialization.json.Json
  */
 @Serializable
 data class CallRecord(val answeredAt: Long? = null, val endedAt: Long? = null,
-    val incoming: Boolean = false, val outcome: String? = null) {
+    val incoming: Boolean = false, val outcome: String? = null, val endedByTa: Boolean = false) {
     /** How long the two talked; null while it is on, and for one never answered. */
     val talkedMs: Long?
         get() = if (answeredAt != null && endedAt != null) (endedAt - answeredAt).coerceAtLeast(0) else null
@@ -32,6 +32,7 @@ object CallRecords {
         record.incoming && record.outcome == "ringing" -> "TA 来电中"
         record.incoming && record.outcome == "connecting" -> "正在接通 TA 来电"
         record.endedAt == null -> "通话中"
+        record.endedByTa && record.talkedMs != null -> "TA 已挂断 · " + clock(record.talkedMs!!)
         record.talkedMs != null -> (if (record.incoming) "TA 来电 " else "语音通话 ") + clock(record.talkedMs!!)
         record.incoming -> when (record.outcome) {
             "declined" -> "已拒绝 TA 来电"
